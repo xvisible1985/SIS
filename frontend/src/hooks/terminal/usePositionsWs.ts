@@ -55,6 +55,7 @@ function mapPosition(p: any): Position {
     positionIM: positionIM && positionIM > 0 ? positionIM : undefined,
     trailingStop: p.trailingStop ?? '',
     activePrice: p.activePrice ?? '',
+    takeProfit: p.takeProfit ?? '',
     stopLoss: p.stopLoss ?? '',
   }
 }
@@ -70,6 +71,7 @@ function mapOrder(o: any): ActiveOrder {
     qty: o.qty ?? '',
     cumExecQty: o.cumExecQty ?? '0',
     orderStatus: o.orderStatus,
+    stopOrderType: o.stopOrderType ?? '',
     triggerPrice: o.triggerPrice ?? '',
     category: o.category ?? 'linear',
     orderFilter: o.orderFilter ?? (o.triggerPrice ? 'StopOrder' : 'Order'),

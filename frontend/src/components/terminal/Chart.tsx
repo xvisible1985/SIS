@@ -89,6 +89,36 @@ export function parseOrderLabel(linkId: string, side?: string): string {
   return m ? `L${m[2]}` : ''
 }
 
+/**
+ * Exchange-created TP/SL orders can have no SIS orderLinkId, so the regular
+ * link-id parser leaves them looking like ordinary green/red Buy/Sell orders.
+ * Recover the protection label from exchange metadata or the matching position.
+ * Call this only after parseOrderLabel returns an empty label so SIS order labels
+ * keep their existing priority.
+ */
+export function protectionLabel(order: ActiveOrder, positions: Position[]): string {
+  const price = Number(order.triggerPrice)
+  if (!(price > 0)) return ''
+
+  const isLongPosition = order.side === 'Sell'
+  const suffix = isLongPosition ? '_LONG' : '_SHORT'
+  const stopType = (order.stopOrderType ?? '').toLowerCase()
+  if (stopType === 'stoploss' || stopType === 'partialstoploss') return `SL${suffix}`
+  if (stopType === 'takeprofit' || stopType === 'partialtakeprofit') return `TP${suffix}`
+
+  const position = positions.find(p =>
+    p.symbol === order.symbol &&
+    p.side === (isLongPosition ? 'Buy' : 'Sell') &&
+    Number(p.size) > 0 &&
+    (!order.category || !p.category || p.category === order.category),
+  )
+  if (!position) return ''
+
+  if (Number(position.stopLoss) === price && !(Number(position.trailingStop) > 0)) return `SL${suffix}`
+  if (Number(position.takeProfit) === price) return `TP${suffix}`
+  return ''
+}
+
 // ALS level-order link IDs: -als-/-alsx-{cycle}-{level}[-stamp] are entries, -alssl-{cycle}-{level}
 // and -alsrestore-{level} are the level's protective stop (a closing order).
 export function alsExecLevel(linkId?: string): { levelIdx: number; closing: boolean } | null {
@@ -222,7 +252,7 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
     if (strategyDir) return strategyDir
     for (const o of orders) {
       if (o.symbol !== symbol) continue  // only current symbol's orders
-      const lbl = parseOrderLabel(o.orderLinkId, o.side)
+      const lbl = parseOrderLabel(o.orderLinkId, o.side) || protectionLabel(o, positions)
       if (lbl?.includes('_LONG')) return 'long'
       if (lbl?.includes('_SHORT')) return 'short'
     }
@@ -629,7 +659,7 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
       return true
     })) {
       const isLong = ord.side === 'Buy'
-      const label = resolveLabel(parseOrderLabel(ord.orderLinkId, ord.side))
+      const label = resolveLabel(parseOrderLabel(ord.orderLinkId, ord.side) || protectionLabel(ord, positions))
       const color = label.startsWith('TP') ? '#5b8cff' : label.startsWith('SL_L') ? '#facc15' : label.startsWith('SL') ? '#f59e0b' : (isLong ? '#34d399' : '#f87171')
       const isTpSl = label.startsWith('TP') || label.startsWith('SL')
       // TP_LONG/SL_LONG close a long position (side=Sell); use long-perspective sign: +=above level, -=below

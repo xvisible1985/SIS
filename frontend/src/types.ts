@@ -195,10 +195,12 @@ export interface Position {
   // Trailing stop fields (populated from Bybit WS when trailing stop is active)
   trailingStop?: string  // callback distance in price units; "0" or "" = not set
   activePrice?: string   // price at which trailing activates; "0" or "" = not set
+  takeProfit?: string    // exchange position TP from the position WebSocket
   stopLoss?: string      // current trailing stop level once activated; "0" or "" = not set
 }
 
 export interface ActiveOrder {
+  stopOrderType?: string // exchange protection type, e.g. StopLoss or TakeProfit
   orderId: string
   orderLinkId: string
   symbol: string
