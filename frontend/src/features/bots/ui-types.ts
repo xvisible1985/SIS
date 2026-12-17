@@ -63,6 +63,8 @@ export type MyBot = {
   strategy: BotStrategy;
   status: RunStatus;
   pair: string;
+  accountLabel?: string;
+  instruments?: string;
   exchange: string;
   /** Стартовый капитал */
   capital: number;

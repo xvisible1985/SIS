@@ -21,7 +21,6 @@ import { StockMetalsConsentField, stockMetalsConsentFields } from './StockMetals
 import { hasSyncableDiff } from '../syncableSettingsFields';
 import type { SignalConfig } from '../../../types';
 import { useSelectedAccount } from '../../../contexts/AccountContext';
-import { listAccounts } from '../../../api/accounts';
 
 type Props = {
   bot?: BotType;
@@ -171,19 +170,8 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
   // Defaults to "bybit" until resolved — see CoinPicker.tsx/StrategyModal.tsx's identical
   // pattern. Needed so the whitelist/blacklist pickers and the lot-size reference lookup
   // below use the selected account's real exchange (PLAYSOUTUSDT mix-up root cause).
-  const [accountExchange, setAccountExchange] = useState('bybit');
-
-  useEffect(() => {
-    let cancelled = false;
-    listAccounts()
-      .then(accs => {
-        if (cancelled) return;
-        const acc = accs.find(a => a.id === selectedAccountId);
-        setAccountExchange(acc?.exchange || 'bybit');
-      })
-      .catch(() => {});
-    return () => { cancelled = true };
-  }, [selectedAccountId]);
+  const exchangeAccounts = useExchangeAccounts();
+  const accountExchange = exchangeAccounts.find(account => account.id === selectedAccountId)?.exchange ?? 'bybit';
 
   const [scanLoading,  setScanLoading]  = useState(false);
   const [scanResult,   setScanResult]   = useState<ScanItem[] | null>(null);
@@ -1927,6 +1915,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
               {submitError}
             </div>
           )}
+          {mode !== 'admin' && !bot && <p className="mb-2 text-right text-xs text-slate-400">Биржевой аккаунт · {exchangeAccountLabel(exchangeAccounts, selectedAccountId)}</p>}
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"

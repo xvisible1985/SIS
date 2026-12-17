@@ -1,3 +1,4 @@
+import { AccountKeyCheck } from '../components/AccountKeyCheck'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -230,6 +231,9 @@ export function QuickStartPage() {
   const [balStatus, setBalStatus] = useState<StepStatus>('pending')
   const [balError, setBalError]   = useState<string | null>(null)
 
+  const targetAccount = accounts.find(a => a.id === selectedAccountId)
+    ?? accounts.find(a => a.is_active) ?? accounts[0]
+
   // Step 2 wizard
   const [answers, setAnswers] = useState<WizardAnswers>({
     depositPct: null, aggressiveness: null, coinType: null, tradingStyle: null,
@@ -439,6 +443,19 @@ export function QuickStartPage() {
                     Управление <ChevronRight size={12} />
                   </button>
                 </div>
+                {targetAccount && (
+                  <div className="mt-3">
+                    <p className="text-sm text-slate-300">{targetAccount.label || targetAccount.exchange}</p>
+                    <AccountKeyCheck key={targetAccount.id} accountId={targetAccount.id} />
+                    <button
+                      type="button"
+                      onClick={() => navigate('/bots')}
+                      className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg border border-blue-500/25 bg-blue-500/10 px-3 text-sm font-semibold text-blue-200 hover:bg-blue-500/20"
+                    >
+                      Перейти к настройке бота <ArrowRight size={14} aria-hidden />
+                    </button>
+                  </div>
+                )}
               </Card>
             )}
 

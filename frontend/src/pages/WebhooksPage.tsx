@@ -11,6 +11,7 @@ import { CoinPicker } from '../components/common/CoinPicker'
 import type { SignalDef, IndicatorCategory } from '../features/indicators/types'
 import type { ChartEvent } from '../features/indicators/signalChartShared'
 import type { Webhook, WebhookLog, CustomSignal } from '../types'
+import { SignalsSectionTabs } from '../components/signals/SignalsSectionTabs'
 
 // bybit-news has no pkg/signal registry entry (it's a fundamental trigger, not a
 // candle-based computation) — the backend rejects it at creation time regardless, this
@@ -332,11 +333,9 @@ export function WebhooksPage() {
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[#0a0d14] text-slate-200">
+      <SignalsSectionTabs />
       <div className="flex h-11 flex-shrink-0 items-center gap-3 border-b border-white/[.06] px-5">
-        <span className="text-sm font-semibold text-slate-100">Вебхуки</span>
-        <span className="text-[11px] text-slate-500">
-          Выберите сигнал, настройте оповещение — SIS сформирует URL и перешлёт срабатывание в Telegram
-        </span>
+        <span className="text-sm font-semibold text-slate-100">Оповещения</span>
       </div>
 
       <div className="flex flex-1 gap-3 overflow-hidden p-3">

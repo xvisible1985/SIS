@@ -95,6 +95,48 @@ func (sr *StrategyRunner) matrixLevelConfig(slot int) (tpPct, stopPct, stopCondP
 	return
 }
 
+// matrixLevelSafeZonePct resolves the optional per-slot re-entry band. Only positive
+// Matrix slots map to the legacy favorable-side levels used by this migration.
+func (sr *StrategyRunner) matrixLevelSafeZonePct(slot int) *float64 {
+	if slot <= 0 {
+		return nil
+	}
+	levels := filterMatrixLevels(sr.strategy.MatrixLevels, "above")
+	idx := slot - 1
+	if idx < 0 || idx >= len(levels) {
+		return nil
+	}
+	return levels[idx].SafeZonePct
+}
+
+// matrixSafeZoneBlocksReentry reports whether the current quote remains inside a
+// configured symmetric percentage band around the slot's most recent stopped fill.
+// Missing/zero configuration and invalid prices preserve the historical behavior.
+func matrixSafeZoneBlocksReentry(level MatrixLevel, previousFill, currentPrice float64) bool {
+	if level.SafeZonePct == nil || *level.SafeZonePct <= 0 || previousFill <= 0 || currentPrice <= 0 {
+		return false
+	}
+	return math.Abs(currentPrice-previousFill)/previousFill*100 < *level.SafeZonePct
+}
+
+func (sr *StrategyRunner) matrixLevelSafeZoneBlocksReentry(slot int, currentPrice float64) bool {
+	pct := sr.matrixLevelSafeZonePct(slot)
+	if pct == nil || *pct <= 0 {
+		return false
+	}
+	level := MatrixLevel{SafeZonePct: pct}
+	var previousFill float64
+	for i := len(sr.levels) - 1; i >= 0; i-- {
+		candidate := &sr.levels[i]
+		if candidate.Status != LevelSLClosed || candidate.Slot == nil || *candidate.Slot != slot || candidate.FilledPrice <= 0 {
+			continue
+		}
+		previousFill = candidate.FilledPrice
+		break // re-entered slot rows append to the runner slice, so the latest matching close wins
+	}
+	return matrixSafeZoneBlocksReentry(level, previousFill, currentPrice)
+}
+
 // matrixActiveQty returns the sum of qty for all LevelFilled matrix levels.
 // Must be called with sr.mu held.
 func (sr *StrategyRunner) matrixActiveQty() float64 {
@@ -2322,6 +2364,11 @@ func (sr *StrategyRunner) matrixCheckWaitingReentry(ctx context.Context, current
 	}
 
 	for _, slot := range slots {
+		// Optional legacy-compatible per-level gate: apply only to the same positive
+		// slot using its latest SL-closed fill. Existing strategies omit this JSON field.
+		if sr.matrixLevelSafeZoneBlocksReentry(slot, currentPrice) {
+			continue
+		}
 		// SafeZone: block re-entry until current price has recovered safe_zone_pct
 		// above (LONG) or below (SHORT) the SL trigger that closed this slot.
 		// This prevents immediate re-entry and repeated SL hits in volatile conditions.

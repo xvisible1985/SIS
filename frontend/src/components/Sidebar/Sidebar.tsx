@@ -32,7 +32,6 @@ const NAV = [
   { to: '/bots',           label: 'Боты',           icon: Bot },
   { to: '/trade-history',  label: 'История сделок', icon: History },
   { to: '/balances',       label: 'Балансы',        icon: Wallet },
-{ to: '/webhooks',  label: 'Webhooks',  icon: Webhook,  badge: 'count' as const, key: 'webhooks' },
   { to: '/admin',     label: 'Админка',   icon: Shield },
   { to: '/help',      label: 'Справка',   icon: BookOpen },
 ];

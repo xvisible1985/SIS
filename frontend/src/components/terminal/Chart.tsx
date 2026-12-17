@@ -28,6 +28,7 @@ interface Props {
   stratIdShort?: string | null
   currentCycleNum?: number | null
   strategyLevels?: StrategyLevel[]
+  legacyImportedLevels?: boolean
   relativeSlots?: boolean
   relativePreviewAccum?: MatrixRelativePreview | null
   relativePreviewCounter?: MatrixRelativePreview | null
@@ -946,6 +947,32 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
           axisLabelVisible: false,
           title: '',
         }))
+      }
+
+      // Imported Grid fills have no SIS-format executions to draw their taken-order
+      // lines from. Render their verified legacy levels directly while the backend
+      // marks the paused cutover cycle as display-only.
+      if (legacyImportedLevels && !(strategyLevels ?? []).some(l => l.slot != null)) {
+        for (const l of (strategyLevels ?? [])) {
+          if (l.status !== 'filled' || !l.filled_price || l.filled_price <= 0) continue
+          const isBuy = l.side === 'Buy'
+          const color = isBuy ? '#059669' : '#dc2626'
+          const pct = currentPrice > 0 ? ` ${pctFromPrice(l.filled_price, currentPrice, isBuy)}` : ''
+          priceLineTitlesRef.current.push({
+            price: l.filled_price,
+            color,
+            text: `L${l.level_idx} ${l.size_usdt.toFixed(0)}$${pct}`,
+            filled: true,
+          })
+          priceLines.current.push(series.createPriceLine({
+            price: l.filled_price,
+            color,
+            lineWidth: 1,
+            lineStyle: 0,
+            axisLabelVisible: false,
+            title: '',
+          }))
+        }
       }
 
       // L(0) ghost marker: once the entry level's own stop has fired, nothing renumbers

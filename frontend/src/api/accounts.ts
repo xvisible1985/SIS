@@ -57,8 +57,8 @@ export async function getAccountBalance(id: string): Promise<BalanceResult> {
   return res.data
 }
 
-export async function getAccountPositions(id: string): Promise<{ ok: boolean; message?: string; positions?: Position[] }> {
-  const res = await apiClient.get<{ ok: boolean; message?: string; positions?: Position[] }>(`/accounts/${id}/positions`)
+export async function getAccountPositions(id: string): Promise<{ ok: boolean; message?: string; positions?: Position[] | null }> {
+  const res = await apiClient.get<{ ok: boolean; message?: string; positions?: Position[] | null }>(`/accounts/${id}/positions`)
   return res.data
 }
 

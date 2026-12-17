@@ -414,6 +414,7 @@ export interface StrategyState {
   sl_order_id: string
   started_at: string
   levels: StrategyLevel[]
+  legacy_import_cutover?: boolean
   volume_usdt: number
   avg_entry: number
   signal_state?: 'buy' | 'sell' | 'neutral' | ''

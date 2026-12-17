@@ -9,6 +9,7 @@ import { useSelectedAccount } from '../contexts/AccountContext'
 import { usePositionsWs } from '../hooks/terminal/usePositionsWs'
 import { useBots } from '../features/bots/api'
 import type { Strategy, ExchangeAccount } from '../types'
+import { resolveDirectPair } from '../utils/strategyPairing'
 
 const STATUS_ORDER: Record<string, number> = { active: 0, finishing: 1, stopped: 2 }
 function sortStrategies(list: Strategy[]): Strategy[] {
@@ -140,18 +141,25 @@ export function StrategiesPage() {
     for (const s of sorted) {
       if (usedIds.has(s.id)) continue
 
-      // Method 1: direct link via hedged_strategy_id
-      if (s.hedged_strategy_id) {
-        const partner = sorted.find(h => !usedIds.has(h.id) && h.id === s.hedged_strategy_id)
-        // Skip stopped-stopped pairs — they are stale historical records from old hedge
-        // activation cycles. At least one side must be active/finishing to render a pair card.
-        if (partner && !(s.status === 'stopped' && partner.status === 'stopped')) {
-          usedIds.add(s.id)
-          usedIds.add(partner.id)
-          const sIsHedge = !!hedgeInfoMap.get(s.id)?.isHedgeItself
-          const [main, hedge] = sIsHedge ? [partner, s] : [s, partner]
-          items.push({ type: 'pair', main, hedge })
-          continue
+      // Method 1: direct link via hedged_strategy_id. The database stores this link
+      // on the hedge, but sorting may put Main first (notably for paused imported pairs).
+      const linkedHedge = s.hedged_strategy_id
+        ? s
+        : sorted.find(h => !usedIds.has(h.id) && h.hedged_strategy_id === s.id)
+      const linkedMain = linkedHedge === s
+        ? sorted.find(h => !usedIds.has(h.id) && h.id === s.hedged_strategy_id)
+        : s
+      if (linkedHedge && linkedMain) {
+        // Skip stopped-stopped pairs — these are stale historical records from old
+        // hedge activation cycles. Paused pairs must still render as one pair card.
+        if (!(linkedHedge.status === 'stopped' && linkedMain.status === 'stopped')) {
+          const pair = resolveDirectPair(linkedHedge, linkedMain)
+          if (pair) {
+            usedIds.add(pair.main.id)
+            usedIds.add(pair.hedge.id)
+            items.push({ type: 'pair', ...pair })
+            continue
+          }
         }
       }
 

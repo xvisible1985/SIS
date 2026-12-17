@@ -1,3 +1,4 @@
+import { useExchangeAccounts, exchangeAccountLabel } from '../../../hooks/useExchangeAccounts';
 import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
@@ -64,6 +65,7 @@ function Field({ label, children, required, hint }: {
 export function MultiBotForm({ signalBot, hedgeBot, onClose, onSaved }: Props) {
   const isEdit = !!(signalBot && hedgeBot);
   const { selectedAccountId } = useSelectedAccount();
+  const exchangeAccounts = useExchangeAccounts();
 
   const [tab, setTab] = useState<Tab>('basic');
   const [name, setName] = useState(signalBot?.name ?? '');
@@ -481,6 +483,7 @@ export function MultiBotForm({ signalBot, hedgeBot, onClose, onSaved }: Props) {
           {submitError && (
             <div className="mb-2.5 rounded-lg border border-rose-500/30 bg-rose-500/[.1] px-3 py-2 text-[12px] text-rose-300">{submitError}</div>
           )}
+          {!isEdit && <p className="mb-2 text-right text-xs text-slate-400">Биржевой аккаунт · {exchangeAccountLabel(exchangeAccounts, selectedAccountId)}</p>}
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"

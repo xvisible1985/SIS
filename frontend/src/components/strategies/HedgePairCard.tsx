@@ -305,7 +305,7 @@ function StrategyRow({
 
         <span
           className="text-[11px] font-bold uppercase tracking-[.6px] shrink-0 w-[36px]"
-          style={{ color: stoppedNoPos ? '#475569' : isMain ? '#60a5fa' : '#f59e0b' }}
+          style={{ color: inactiveNoPos ? '#475569' : isMain ? '#60a5fa' : '#f59e0b' }}
         >
           {isMain ? 'Main' : 'Hedge'}
         </span>
@@ -320,8 +320,8 @@ function StrategyRow({
         <div className="w-px h-3 bg-white/[.07] shrink-0" />
 
         <div className="flex items-baseline gap-1 shrink-0">
-          <span className={`text-[11px] uppercase tracking-[.8px] font-semibold ${stoppedNoPos ? 'text-slate-600' : 'text-slate-400'}`}>Объём</span>
-          <span className={`text-[13px] font-semibold whitespace-nowrap ${stoppedNoPos ? 'text-slate-600' : volUsdt > 0 ? 'text-slate-200' : 'text-slate-500'}`}>
+          <span className={`text-[11px] uppercase tracking-[.8px] font-semibold ${inactiveNoPos ? 'text-slate-600' : 'text-slate-400'}`}>Объём</span>
+          <span className={`text-[13px] font-semibold whitespace-nowrap ${inactiveNoPos ? 'text-slate-600' : volUsdt > 0 ? 'text-slate-200' : 'text-slate-500'}`}>
             {volUsdt > 0 ? `${volUsdt.toFixed(1)}$` : '0$'}
           </span>
         </div>
@@ -329,8 +329,8 @@ function StrategyRow({
         <div className="w-px h-3 bg-white/[.07] shrink-0" />
 
         <div className="flex items-baseline gap-1 shrink-0">
-          <span className={`text-[11px] uppercase tracking-[.8px] font-semibold ${stoppedNoPos ? 'text-slate-600' : 'text-slate-400'}`}>P&L</span>
-          <span className={`text-[13px] font-semibold whitespace-nowrap ${stoppedNoPos ? 'text-slate-600' : pnlClass(pnl)}`}>
+          <span className={`text-[11px] uppercase tracking-[.8px] font-semibold ${inactiveNoPos ? 'text-slate-600' : 'text-slate-400'}`}>P&L</span>
+          <span className={`text-[13px] font-semibold whitespace-nowrap ${inactiveNoPos ? 'text-slate-600' : pnlClass(pnl)}`}>
             {fmtPnl(pnl)}
           </span>
         </div>
@@ -346,7 +346,7 @@ function StrategyRow({
       </button>
 
       {/* Stop / Start */}
-      {!isStopped ? (
+      {!isInactive ? (
         <button
           type="button" title="Остановить" disabled={acting || snapshot} onClick={handleStop}
           className="shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-[5px] transition-colors hover:bg-red-500/10 text-rose-400/60 bg-white/[.03] border border-white/[.06] disabled:opacity-40"

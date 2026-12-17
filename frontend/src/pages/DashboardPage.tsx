@@ -4,7 +4,9 @@ import { getDashboard, getDashboardDeposit, type DepositDay, type DashboardData,
 import { getAccountPositions, listAccounts, clearAccountStats } from '../api/accounts'
 import { getPaperDashboard, getPaperDeposit } from '../api/paperPortfolio'
 import { useSelectedAccount } from '../contexts/AccountContext'
-import type { Position, ExchangeAccount } from '../types'
+import { listStrategies } from '../api/strategies'
+import { PilotPairCard } from '../components/strategies/PilotPairOverview'
+import type { Position, ExchangeAccount, Strategy } from '../types'
 import { T, mono, grotesk, fmt$, fmtPct, Card, NoData, useIsMobile } from '../components/dashboard/shared'
 import { TradeRowHeader, TradeRow } from '../components/dashboard/TradeRow'
 import { groupDepositDays, drawdownOf, returnPct, type Drawdown, type DepositGroup, type DepositSlice } from '../components/dashboard/depositGroups'
@@ -1415,6 +1417,20 @@ function DashboardContent({ selectedAccountId, selectedPaperId, equityPending, l
   const equityChange = liveEquityChange
   const [positions, setPositions] = useState<Position[]>([])
   const [accounts, setAccounts] = useState<ExchangeAccount[]>([])
+  const [strategies, setStrategies] = useState<Strategy[]>([])
+
+  useEffect(() => {
+    if (!selectedAccountId) return
+    let cancelled = false
+    const refresh = () => listStrategies().then(list => {
+      if (!cancelled) setStrategies(Array.isArray(list) ? list : [])
+    }).catch(() => {
+      if (!cancelled) setStrategies([])
+    })
+    void refresh()
+    const timer = setInterval(refresh, 15_000)
+    return () => { cancelled = true; clearInterval(timer) }
+  }, [selectedAccountId])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1584,6 +1600,7 @@ function DashboardContent({ selectedAccountId, selectedPaperId, equityPending, l
       )}
 
       <RiskBanner accounts={accounts} />
+      <PilotPairCard accountId={selectedAccountId} strategies={strategies} />
 
       {loading ? (
         <div style={{ textAlign: 'center', padding: '60px 0', color: T.dim }}>

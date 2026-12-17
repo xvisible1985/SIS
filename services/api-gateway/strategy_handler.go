@@ -1017,10 +1017,11 @@ func (s *Server) GetStrategyState(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Verify ownership and read strategy_type in one query.
-	var strategyType string
+	var strategyType, strategyStatus string
+	var hasAdoptPosition bool
 	if err := s.pool.QueryRow(r.Context(),
-		`SELECT strategy_type FROM strategies WHERE id=$1 AND owner_id=$2`, id, userID,
-	).Scan(&strategyType); err != nil {
+		`SELECT COALESCE(strategy_type,'grid'), status, adopt_position_data IS NOT NULL FROM strategies WHERE id=$1 AND owner_id=$2`, id, userID,
+	).Scan(&strategyType, &strategyStatus, &hasAdoptPosition); err != nil {
 		writeError(w, http.StatusNotFound, "strategy not found")
 		return
 	}
@@ -1035,16 +1036,21 @@ func (s *Server) GetStrategyState(w http.ResponseWriter, r *http.Request) {
 	}
 	var cycleID string
 	var cycle cycleInfo
-	var cycleEnded bool
+	var cycleEnded, cutoverCycle bool
 	err := s.pool.QueryRow(r.Context(), `
 		SELECT id, cycle_num, COALESCE(start_price,0),
 		       COALESCE(tp_order_id,''), COALESCE(sl_order_id,''), started_at,
-		       ended_at IS NOT NULL
+		       ended_at IS NOT NULL, COALESCE(result='legacy_import_cutover',false)
 		FROM strategy_cycles
 		WHERE strategy_id=$1
 		ORDER BY (ended_at IS NULL) DESC, cycle_num DESC LIMIT 1`, id,
 	).Scan(&cycleID, &cycle.CycleNum, &cycle.StartPrice,
-		&cycle.TPOrderID, &cycle.SLOrderID, &cycle.StartedAt, &cycleEnded)
+		&cycle.TPOrderID, &cycle.SLOrderID, &cycle.StartedAt, &cycleEnded, &cutoverCycle)
+	// Legacy cutover cycles are ended from the engine's perspective so resuming the
+	// strategy consumes adopt_position_data and starts a clean SIS cycle. While it
+	// remains paused with that adopted position, expose only this final imported cycle
+	// to the chart so its confirmed entry levels remain visible.
+	showLegacyCutover := err == nil && cycleEnded && cutoverCycle && strategyStatus == "paused" && hasAdoptPosition
 	if cycleEnded {
 		cycle.TPOrderID = ""
 		cycle.SLOrderID = ""
@@ -1069,11 +1075,10 @@ func (s *Server) GetStrategyState(w http.ResponseWriter, r *http.Request) {
 	var levels []levelInfo
 	var volumeUSDT, totalCost, totalCoins float64
 
-	// Only return levels for an ACTIVE (not-yet-ended) cycle. Once a cycle ends
-	// (TP/SL/close), its filled levels stay in the DB for history, but the chart must
-	// not keep drawing their lines — otherwise "taken order" bars linger on the chart
-	// for a stopped strategy. An empty level set clears them on the next poll.
-	if err == nil && !cycleEnded {
+	// Ended trade cycles stay off the live chart. The final imported legacy cutover is
+	// the sole exception while paused: it represents the still-adopted exchange position
+	// and is read-only for the engine.
+	if err == nil && (!cycleEnded || showLegacyCutover) {
 		lrows, lErr := s.pool.Query(r.Context(), `
 			SELECT level_idx, side, target_price, size_usdt, status, COALESCE(filled_price,0), COALESCE(exchange_order_id,''),
 			       slot, COALESCE(sl_order_id,''), COALESCE(sl_price,0), COALESCE(sl_replaced,false), COALESCE(force_virtual,false)
@@ -1196,6 +1201,7 @@ func (s *Server) GetStrategyState(w http.ResponseWriter, r *http.Request) {
 		"tp_order_id":              cycle.TPOrderID,
 		"sl_order_id":              cycle.SLOrderID,
 		"started_at":               cycle.StartedAt,
+		"legacy_import_cutover":    showLegacyCutover,
 		"levels":                   levels,
 		"volume_usdt":              volumeUSDT,
 		"avg_entry":                avgEntry,

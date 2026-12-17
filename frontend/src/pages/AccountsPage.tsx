@@ -889,11 +889,13 @@ function AddKeyPanel({ onSubmit, onPaperCreated }: {
   const [ip, setIp]                 = useState('')
   const [testState, setTestState]   = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle')
   const [testMsg, setTestMsg]       = useState<string | null>(null)
+  const [testResult, setTestResult] = useState<VerifyResult>()
   const [saving, setSaving]         = useState(false)
   const [howToOpen, setHowToOpen]   = useState(false)
 
   const SUPPORTED = Object.entries(EXCHANGES).filter(([, e]) => e.supported)
   const filled = apiKey.length > 4 && secret.length > 4
+  const credentialsLocked = testState === 'testing' || saving
 
   function handleExchange(id: string) {
     setExchange(id)
@@ -905,12 +907,14 @@ function AddKeyPanel({ onSubmit, onPaperCreated }: {
     if (!filled) return
     setTestState('testing')
     setTestMsg(null)
+    setTestResult(undefined)
     let tempId: string | null = null
     try {
       const acc = await createAccount({ exchange, label: '__verify__', api_key: apiKey, secret })
       tempId = acc.id
       const result = await verifyAccount(tempId)
       if (result.ok) {
+        setTestResult(result)
         setTestState('ok')
       } else {
         setTestState('fail')
@@ -976,7 +980,7 @@ function AddKeyPanel({ onSubmit, onPaperCreated }: {
             {SUPPORTED.map(([id, e]) => {
               const sel = id === exchange
               return (
-                <button key={id} onClick={() => handleExchange(id)} style={{
+                <button key={id} disabled={credentialsLocked} onClick={() => handleExchange(id)} style={{
                   display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6,
                   padding: '10px 4px',
                   background: sel ? `linear-gradient(180deg, ${e.color}2e, ${e.color}0a)` : 'rgba(255,255,255,.02)',
@@ -1020,7 +1024,7 @@ function AddKeyPanel({ onSubmit, onPaperCreated }: {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ fontSize: 11, color: T.dim, fontWeight: 600 }}>API key</div>
             <input
-              value={apiKey} onChange={e => { setApiKey(e.target.value); setTestState('idle'); setTestMsg(null) }}
+              aria-label="API key" disabled={credentialsLocked} value={apiKey} onChange={e => { setApiKey(e.target.value); setTestState('idle'); setTestMsg(null) }}
               placeholder="вставьте публичный ключ"
               style={{ ...fieldInput, ...mono, fontSize: 12 }}
             />
@@ -1035,7 +1039,7 @@ function AddKeyPanel({ onSubmit, onPaperCreated }: {
             <div style={{ position: 'relative' }}>
               <input
                 type={showSecret ? 'text' : 'password'}
-                value={secret} onChange={e => { setSecret(e.target.value); setTestState('idle'); setTestMsg(null) }}
+                aria-label="API secret" disabled={credentialsLocked} value={secret} onChange={e => { setSecret(e.target.value); setTestState('idle'); setTestMsg(null) }}
                 placeholder="секрет"
                 style={{ ...fieldInput, ...mono, fontSize: 12, paddingRight: 38 }}
               />
@@ -1066,10 +1070,12 @@ function AddKeyPanel({ onSubmit, onPaperCreated }: {
           </div>
         </Step>
 
+        {testState === 'ok' && testResult && <KeyVerificationSummary result={testResult} />}
+
         {/* test + save */}
         <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <button onClick={runTest} disabled={!filled || testState === 'testing'} style={{
+            <button onClick={runTest} disabled={!filled || credentialsLocked} style={{
               width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 0',
               background: !filled ? 'rgba(255,255,255,.02)' : testState === 'ok' ? T.greenSoft : testState === 'fail' ? T.redSoft : 'rgba(255,255,255,.04)',
               color: !filled ? T.faint : testState === 'ok' ? T.green : testState === 'fail' ? T.red : T.body,

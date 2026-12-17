@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
   LayoutDashboard, Terminal, BarChart2, Users, Shield,
-  Bot, Webhook, LogOut, X, Menu as MenuIcon, Settings,
+  Bot, Rocket, LogOut, X, Menu as MenuIcon, Settings,
 } from 'lucide-react'
 
 const PRIMARY = [
@@ -13,8 +13,8 @@ const PRIMARY = [
 ]
 
 const MORE = [
+  { to: '/quick-start', label: 'Быстрый старт', icon: Rocket },
   { to: '/bots',      label: 'Боты',      icon: Bot },
-  { to: '/webhooks',  label: 'Webhooks',  icon: Webhook },
   { to: '/admin',     label: 'Админка',   icon: Shield },
 ]
 

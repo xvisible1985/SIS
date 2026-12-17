@@ -1,3 +1,4 @@
+import { useExchangeAccounts, exchangeAccountLabel } from '../../../hooks/useExchangeAccounts';
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Layers, Camera, Smile, Trash2, Search, Loader2 } from 'lucide-react';
@@ -8,7 +9,6 @@ import { getStrategyDefaults } from '../../admin-defaults/api';
 import { CoinMultiPicker, getAllSymbols, matchesPattern } from '../../../components/common/CoinMultiPicker';
 import { getInstrumentConstraints, type InstrumentConstraints } from '../../../api/strategies';
 import { useSelectedAccount } from '../../../contexts/AccountContext';
-import { listAccounts } from '../../../api/accounts';
 import { apiClient } from '../../../api/client';
 import type { Bot as BotType, CreateBotInput, StrategyConfig, MatrixLevel, MatrixEntryLevel } from '../types';
 import { BOT_KIND_META } from '../botKindMeta';
@@ -144,19 +144,8 @@ export function MatrixBotForm({ bot, onSubmit, onClose, mode = 'user', takenSymb
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [showIconPicker, setShowIconPicker] = useState(false);
   // Defaults to "bybit" until resolved — see BotForm.tsx's identical pattern.
-  const [accountExchange, setAccountExchange] = useState('bybit');
-
-  useEffect(() => {
-    let cancelled = false;
-    listAccounts()
-      .then(accs => {
-        if (cancelled) return;
-        const acc = accs.find(a => a.id === selectedAccountId);
-        setAccountExchange(acc?.exchange || 'bybit');
-      })
-      .catch(() => {});
-    return () => { cancelled = true };
-  }, [selectedAccountId]);
+  const exchangeAccounts = useExchangeAccounts();
+  const accountExchange = exchangeAccounts.find(account => account.id === selectedAccountId)?.exchange ?? 'bybit';
 
   useEffect(() => {
     const fn = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -1205,6 +1194,7 @@ export function MatrixBotForm({ bot, onSubmit, onClose, mode = 'user', takenSymb
               </button>
             </div>
           )}
+          {!bot && <p className="mb-2 text-right text-xs text-slate-400">Биржевой аккаунт · {exchangeAccountLabel(exchangeAccounts, selectedAccountId)}</p>}
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"

@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import { useTheme } from '../hooks/useTheme'
 import { listAccounts, getAccountBalance, getAccountPositions, isServerUnavailable } from '../api/accounts'
@@ -64,6 +64,7 @@ export function Layout({ children }: { children: ReactNode }) {
     listAccounts().then(accs => {
       const active = accs.filter(a => a.is_active)
       setAccounts(active)
+      setHasAccounts(accs.length > 0)
       setSelectedAccountId(
         active.find(a => a.id === selectedAccountId)
           ? selectedAccountId
@@ -206,6 +207,14 @@ export function Layout({ children }: { children: ReactNode }) {
       {/* Right column: admin bar (all pages for admins/impersonation) + page content */}
       <div className="flex flex-1 flex-col min-w-0 h-full">
         {showAdminBar && <AdminUserPickerBar />}
+        {hasAccounts === false && ['/', '/dashboard', '/terminal'].includes(pathname) && (
+          <section aria-label="Первый запуск" className="mx-3 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-500/25 bg-blue-500/10 px-3 py-1 md:mx-6">
+            <p className="text-sm dark:text-slate-200">Подключите биржевой аккаунт, чтобы настроить первого бота.</p>
+            <Link to="/quick-start" className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-blue-700 hover:bg-blue-500/10 dark:text-blue-300">
+              Начать настройку
+            </Link>
+          </section>
+        )}
         <main className={
           pathname === '/terminal' || pathname === '/signal-chart'
             ? 'flex-1 h-full overflow-hidden dark:text-gray-100 min-h-0'
