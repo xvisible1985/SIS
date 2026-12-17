@@ -15,7 +15,7 @@ import type { Webhook, WebhookLog, CustomSignal } from '../types'
 // bybit-news has no pkg/signal registry entry (it's a fundamental trigger, not a
 // candle-based computation) — the backend rejects it at creation time regardless, this
 // just keeps it off the picker so the rejection is never hit.
-const ALERTABLE_SIGNALS = SIGNALS.filter(s => s.id !== 'bybit-news')
+const ALERTABLE_SIGNALS = SIGNALS.filter(s => s.id !== 'bybit-news' && !s.botEntryOnly)
 
 const PLATFORMS = ['custom', 'tradingview', '3commas', 'alertatron']
 const TIMEFRAMES = [
@@ -251,12 +251,11 @@ export function WebhooksPage() {
   }
 
   async function handleDeleteCustomSignal(cs: CustomSignal) {
-    if (!confirm(`Удалить сигнал «${cs.name}»? Оповещения на его основе тоже удалятся.`)) return
+    if (!confirm(`Удалить сигнал «${cs.name}»?`)) return
     try {
       await deleteCustomSignal(cs.id)
       if (target?.kind === 'custom' && target.cs.id === cs.id) setTarget(null)
       setCustomSignals(prev => prev.filter(c => c.id !== cs.id))
-      setWebhooks(prev => prev.filter(w => w.custom_signal_id !== cs.id))
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Не удалось удалить сигнал')
     }

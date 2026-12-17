@@ -4,10 +4,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"sis/pkg/auth"
 )
@@ -79,8 +81,13 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 		`SELECT id, password_hash, is_blocked, role FROM users WHERE email = $1`,
 		req.Email,
 	).Scan(&userID, &hash, &isBlocked, &role)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+	if err != nil {
+		log.Printf("login: failed to query user: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "Сервис входа временно недоступен")
 		return
 	}
 

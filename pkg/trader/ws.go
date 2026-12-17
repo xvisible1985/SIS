@@ -56,7 +56,7 @@ func (w *wsWriter) send(v any) {
 // RunPositionStream opens a Bybit private WebSocket, authenticates, subscribes
 // to position and order topics, fetches a REST snapshot, then relays WS deltas
 // to the client conn until ctx is cancelled or conn closes.
-func RunPositionStream(ctx context.Context, conn *websocket.Conn, creds Credentials, accountName string, broadcastCh <-chan any) {
+func RunPositionStream(ctx context.Context, conn *websocket.Conn, creds Credentials, accountName string, broadcastCh <-chan any, refreshWallet ...bool) {
 	w := &wsWriter{conn: conn}
 	type msg map[string]any
 	logMsg := func(m string, errFlag ...bool) {
@@ -117,8 +117,24 @@ func RunPositionStream(ctx context.Context, conn *websocket.Conn, creds Credenti
 	// Bybit private WS сообщения по топикам position/order всегда пересылаем как "delta".
 	// Начальный снапшот обеспечивает fetchAndSendSnapshot через REST API.
 
+	var walletTicks <-chan time.Time
+	if len(refreshWallet) > 0 && refreshWallet[0] {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		walletTicks = ticker.C
+	}
 	for {
 		select {
+		case <-walletTicks:
+			// Exchange wallet events do not necessarily reflect unrealised P&L changes.
+			go func() {
+				walletCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				eq, available, err := GetWalletBalance(walletCtx, creds)
+				if err == nil && eq >= 0 {
+					w.send(map[string]any{"type": "wallet", "equity": eq, "availableBalance": available})
+				}
+			}()
 		case <-ctx.Done():
 			bwsConn.Close()
 			return

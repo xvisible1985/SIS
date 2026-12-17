@@ -45,7 +45,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := db.Connect(ctx, dsn)
+	pool, err := db.ConnectAPI(ctx, dsn)
 	if err != nil {
 		log.Fatalf("db connect: %v", err)
 	}
@@ -79,6 +79,8 @@ func main() {
 	go heartbeat.Start(ctx, rdb, "api-gateway")
 
 	s := NewServer(ctx, pool, rdb, jwtSecret, encKey, botSecret, tronAddr, adminEmails, pm)
+	go s.runPaperBots(ctx)
+	go s.runPaperOrders(ctx)
 	bootstrapAdmins(ctx, pool, adminEmails)
 
 	// Start system health monitor (CPU sampler every 10 s, DB size tracker every 5 min).
@@ -232,6 +234,7 @@ func main() {
 
 		r.Get("/custom-signals", s.ListCustomSignals)
 		r.Post("/custom-signals", s.CreateCustomSignal)
+		r.Patch("/custom-signals/{id}/pin", s.SetCustomSignalPinned)
 		r.Delete("/custom-signals/{id}", s.DeleteCustomSignal)
 		r.Get("/signals", s.ListSignals)
 		r.Get("/signals/timesfm/predictions", s.GetTimesfmPredictions)
@@ -271,6 +274,16 @@ func main() {
 		// Exchange accounts
 		r.Get("/accounts", s.ListAccounts)
 		r.Post("/accounts", s.CreateAccount)
+		r.Get("/paper-accounts", s.ListPaperAccounts)
+		r.Post("/paper-accounts", s.CreatePaperAccount)
+		r.Patch("/paper-accounts/{id}/bot", s.SetPaperBotEnabled)
+		r.Put("/paper-accounts/{id}/bot", s.SavePaperBot)
+		r.Get("/paper-accounts/{id}/executions", s.GetPaperBotExecutions)
+		r.Get("/paper-accounts/{id}/events", s.GetPaperBotEvents)
+		r.Get("/paper-accounts/{id}/trading", s.PaperTradingState)
+		r.Get("/paper-accounts/{id}/candles", s.PaperCandles)
+		r.Post("/paper-accounts/{id}/orders", s.PlacePaperOrder)
+		r.Delete("/paper-accounts/{id}/orders/{order}", s.CancelPaperOrder)
 		r.Delete("/accounts/{id}", s.DeleteAccount)
 		r.Get("/accounts/{id}/verify", s.VerifyAccount)
 		r.Get("/accounts/{id}/balance", s.GetAccountBalance)
@@ -281,9 +294,14 @@ func main() {
 
 		// Strategies
 		r.Get("/strategies", s.ListStrategies)
+		r.Get("/strategies/archive", s.ListStrategyArchive)
+		r.Get("/strategies/archive/{id}/cycles", s.ListStrategyArchiveCycles)
+		r.Get("/strategies/archive/{id}/cycles/{cycle}", s.GetStrategyArchiveCycle)
+		r.Get("/strategies/archive/{id}/cycles/{cycle}/events", s.GetStrategyArchiveEvents)
 		r.Post("/strategies", s.CreateStrategy)
 		r.Put("/strategies/{id}", s.UpdateStrategy)
 		r.Post("/strategies/{id}/status", s.SetStrategyStatus)
+		r.Post("/strategies/{id}/close", s.CloseStructureStrategy)
 		r.Post("/strategies/{id}/detach", s.DetachFromBot)
 		r.Post("/strategies/bind", s.BindStrategiesToBot)
 		r.Delete("/strategies/{id}", s.DeleteStrategy)
@@ -347,6 +365,7 @@ func main() {
 		r.Post("/bots/{id}/request-approval", s.RequestBotApproval)
 		r.Get("/bots/{id}/events", s.GetBotEvents)
 		r.Get("/bots/{id}/scan", s.ScanBot)
+		r.Get("/bots/{id}/hedge-activation", s.GetHedgeActivationChecks)
 		r.Post("/bots/{id}/trigger", s.TriggerBot)
 		r.Post("/bots/{id}/blacklist-add", s.AddBotBlacklist)
 		r.Post("/bots/signal-scan", s.ScanSignals)

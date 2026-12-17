@@ -1,3 +1,5 @@
+import { STRUCTURE_BREAK_SHORT_ID } from '../../indicators/signals';
+import { BOT_EDITOR_OVERLAY, BOT_EDITOR_PANEL, BotEditorHeader } from './BotEditorHeader'
 import { useState, useEffect, useRef, useMemo, forwardRef, useImperativeHandle } from 'react';
 import { createPortal } from 'react-dom';
 import { getStrategyDefaults } from '../../admin-defaults/api';
@@ -15,6 +17,7 @@ import type { Bot as BotType, BotKind, CreateBotInput, StrategyConfig, MatrixLev
 import { getBotKindMeta } from '../botKindMeta';
 import { ResetStatsConfirmModal } from './ResetStatsConfirmModal';
 import { SettingsSyncConfirmModal } from './SettingsSyncConfirmModal';
+import { StockMetalsConsentField, stockMetalsConsentFields } from './StockMetalsConsentField';
 import { hasSyncableDiff } from '../syncableSettingsFields';
 import type { SignalConfig } from '../../../types';
 import { useSelectedAccount } from '../../../contexts/AccountContext';
@@ -40,7 +43,7 @@ type Props = {
  * form's own validation/confirm-dialog flow and collect its payload on its own schedule,
  * instead of this form calling onSubmit/onClose itself. Returns null if validation failed
  * or the user cancelled a confirm dialog. */
-export type BotFormHandle = { trySubmit: () => Promise<CreateBotInput | null> };
+export type BotFormHandle = { settingsUnchanged: boolean; trySubmit: () => Promise<CreateBotInput | null> };
 
 type OuterTab = 'basic' | 'activation' | 'strategy';
 type StrategySubTab = 'entry' | 'grid' | 'exit' | 'matrix' | 'params';
@@ -62,7 +65,12 @@ type ScanItem = { symbol: string; state: 'buy' | 'sell' };
 
 function defaultConfig(bot?: BotType, kind?: BotKind): StrategyConfig {
   const s = bot?.strategyConfig ?? {};
+  const savedStructureSignal = (s.activation_signals as SignalConfig[] | undefined)
+    ?.find(signal => signal.name === STRUCTURE_BREAK_SHORT_ID);
+  const savedStructureParams = savedStructureSignal?.params ?? {};
   return {
+    auto_agree_bybit_stock_metals: s.auto_agree_bybit_stock_metals ?? false,
+    bybit_stock_metals_account_id: s.bybit_stock_metals_account_id,
     bot_kind:              s.bot_kind              ?? kind ?? 'signal',
     symbol:                s.symbol                ?? 'BTCUSDT',
     category:              s.category              ?? 'linear',
@@ -70,6 +78,7 @@ function defaultConfig(bot?: BotType, kind?: BotKind): StrategyConfig {
     strategy_type:         s.strategy_type         ?? 'grid',
     entry_order_type:      s.entry_order_type      ?? 'limit',
     leverage:              s.leverage              ?? 5,
+    structure_size_usdt:   s.structure_size_usdt   ?? (typeof savedStructureParams.size_usdt === 'number' ? savedStructureParams.size_usdt : 20),
     margin_type:           s.margin_type           ?? 'isolated',
     hedge_mode:            s.hedge_mode            ?? false,
     grid_size_usdt:        s.grid_size_usdt        ?? 100,
@@ -147,6 +156,8 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
   const [whitelist,       setWhitelist]       = useState<string[]>(bot?.symbolWhitelist ?? []);
   const [blacklist,       setBlacklist]       = useState<string[]>(bot?.symbolBlacklist ?? []);
   const [config,          setConfig]          = useState<StrategyConfig>(defaultConfig(bot, initialKind));
+  const allowStructureEntry = !embedded && !bot?.pairedBotId && config.bot_kind === 'signal' && config.category === 'linear';
+  const managesStructureEntry = config.activation_signals?.some(signal => signal.name === STRUCTURE_BREAK_SHORT_ID) ?? false;
   const [maxStrategies,      setMaxStrategies]      = useState<number>(bot?.maxStrategies ?? 0);
   const [maxLongStrategies,  setMaxLongStrategies]  = useState<number>(bot?.maxLongStrategies ?? 0);
   const [maxShortStrategies, setMaxShortStrategies] = useState<number>(bot?.maxShortStrategies ?? 0);
@@ -154,7 +165,8 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
   const [maxSymConsecutiveRuns, setMaxSymConsecutiveRuns] = useState<number>(bot?.maxSymConsecutiveRuns ?? 0);
   const [autoMode,        setAutoMode]        = useState<boolean>(bot?.autoMode ?? false);
   const [submitting,      setSubmitting]      = useState(false);
-  const { selectedAccountId } = useSelectedAccount();
+  const { selectedAccountId, selectedPaperId } = useSelectedAccount();
+  const stockMetalsConsent = stockMetalsConsentFields(config, selectedAccountId);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Defaults to "bybit" until resolved — see CoinPicker.tsx/StrategyModal.tsx's identical
   // pattern. Needed so the whitelist/blacklist pickers and the lot-size reference lookup
@@ -197,7 +209,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
   const bypassCoinFilterRef = useRef(false)
 
   useEffect(() => {
-    const fn = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const fn = (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && onClose();
     window.addEventListener('keydown', fn);
     return () => window.removeEventListener('keydown', fn);
   }, [onClose]);
@@ -205,7 +217,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
   // Сбрасываем вкладку стратегии при смене типа стратегии
   useEffect(() => {
     setStratTab('entry');
-  }, [config.strategy_type]);
+  }, [config.strategy_type, managesStructureEntry]);
 
   // Загружаем все доступные символы при открытии вкладки Активация
   useEffect(() => {
@@ -410,7 +422,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
         whitelist: targets,   // уже разрешённый список, маски применены на фронте
         blacklist: [],
         interval,
-        direction: config.direction ?? 'both',
+        direction: managesStructureEntry ? 'short' : config.direction ?? 'both',
       });
       setScanResult(res.data.results ?? []);
     } catch {
@@ -436,6 +448,11 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
   function buildPayloadBase(): CreateBotInput {
     const steps = config.steps ?? [];
     const isMatrix = config.strategy_type === 'matrix';
+    const activationSignals = (config.activation_signals ?? []).map(signal => {
+      if (signal.name !== STRUCTURE_BREAK_SHORT_ID || !signal.params) return signal;
+      const { size_mode: _legacyMode, size_usdt: _legacySize, ...params } = signal.params;
+      return { ...signal, params };
+    });
     const totalMatrixLevels = aboveLevels.length + 1 + belowLevels.length;
     return {
       name: name.trim(),
@@ -447,6 +464,9 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
       symbolBlacklist: blacklist,
       strategyConfig: {
         ...config,
+        activation_signals: activationSignals,
+        ...stockMetalsConsent,
+        direction: managesStructureEntry ? 'short' : config.direction,
         grid_levels: isMatrix ? totalMatrixLevels : (steps.length || 1),
         grid_step_pct: isMatrix
           ? (belowLevels[0]?.price_step_pct ?? aboveLevels[0]?.price_step_pct ?? 0)
@@ -504,7 +524,23 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
     }
   };
 
+  const settingsKey = JSON.stringify({ ...buildPayload(), avatarUrl: undefined });
+  const initialSettings = useRef(settingsKey);
   const handleSubmit = async () => {
+    if (!embedded && bot &&
+        avatarUrl !== (bot.avatarUrl ?? '') && settingsKey === initialSettings.current) {
+      setSubmitting(true);
+      setSubmitError(null);
+      try {
+        await onSubmit({ name: bot.name, avatarUrl });
+        onClose();
+      } catch (error) {
+        setSubmitError(error instanceof Error ? error.message : 'Не удалось сохранить иконку');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     if (showCoinFilterConfirm) return;
     // Мультибот owns name/description itself (Основное tab is hidden when embedded — see
     // outerTabs above) and overwrites them in the merged payload, so this form's own copies
@@ -518,6 +554,17 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
       }
     }
 
+    if (managesStructureEntry && (!allowStructureEntry || config.activation_signals?.length !== 1)) {
+      setSubmitError('Слом восходящей структуры используется как единственный сигнал активации самостоятельного SignalBot');
+      resolveEmbedded(null);
+      return;
+    }
+    if (managesStructureEntry && (!Number.isFinite(config.structure_size_usdt) || (config.structure_size_usdt ?? 0) <= 0)) {
+      setSubmitError('Укажите положительный размер лота в настройках бота');
+      resolveEmbedded(null);
+      return;
+    }
+
     // Warn about stats reset when editing a bot that already has trade history.
     if (bot && (bot.tradesTotal ?? 0) > 0 && resetStatsDecisionRef?.current == null && !resetAnsweredRef.current) {
       setShowResetStatsConfirm(true);
@@ -527,7 +574,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
     // Ask whether to cascade the new template into the bot's currently open strategies.
     // Skipped when embedded (part of a МультиБот save) — MultiBotForm asks this once for
     // both legs combined instead, see Task 7.
-    if (!embedded && applyActiveDecisionRef.current === null &&
+    if (!embedded && !managesStructureEntry && applyActiveDecisionRef.current === null &&
         bot && (bot.activeStrategiesCount ?? 0) > 0 &&
         hasSyncableDiff(buildPayload().strategyConfig ?? {}, bot.strategyConfig ?? {})) {
       setShowApplyActiveConfirm(true);
@@ -543,6 +590,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
   };
 
   useImperativeHandle(ref, () => ({
+    settingsUnchanged: settingsKey === initialSettings.current,
     trySubmit: () => new Promise<CreateBotInput | null>(resolve => {
       pendingResolveRef.current = resolve;
       void handleSubmit();
@@ -557,7 +605,9 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
     { id: 'strategy',   label: 'Стратегия' },
   ];
 
-  const stratTabs: { id: StrategySubTab; label: string }[] = config.strategy_type === 'matrix'
+  const stratTabs: { id: StrategySubTab; label: string }[] = managesStructureEntry
+    ? [{ id: 'entry', label: '1. Базовые' }, { id: 'exit', label: '2. Завершение' }]
+    : config.strategy_type === 'matrix'
     ? [
         { id: 'entry',  label: '1. Базовые' },
         { id: 'matrix', label: '2. Матрица' },
@@ -570,33 +620,15 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
       ];
 
   return (
-    <div className={embedded ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'fixed inset-0 z-[100] flex items-center justify-center overflow-auto bg-[rgba(8,11,18,.78)] p-6 backdrop-blur'}>
-      <div className={embedded ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'flex max-h-[calc(100vh-48px)] w-full max-w-[680px] flex-col overflow-hidden rounded-[18px] border border-white/[.08] bg-[#0c1018] shadow-[0_32px_80px_-16px_rgba(0,0,0,.7)]'}>
-        {/* header */}
-        {!embedded && (
-        <div className="flex items-center gap-3 border-b border-white/[.06] px-5 py-4">
-          <div className="h-9 w-9 shrink-0 overflow-hidden rounded-[9px] border border-[#5b8cff]/30">
-            {avatarUrl
-              ? <img src={avatarUrl} alt="" className="h-full w-full object-cover" />
-              : <div className="flex h-full w-full items-center justify-center bg-[#5b8cff]/[.12] text-[#5b8cff]"><Bot size={16} strokeWidth={2} /></div>
-            }
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-[16px] font-bold tracking-tight text-slate-50">
-              {bot ? (mode === 'admin' ? 'Редактировать NovaBot' : 'Редактировать бота')
-                   : (mode === 'admin' ? 'Создать NovaBot' : 'Создать бота')}
-            </h2>
-            <p className="text-[11px] text-slate-400">{bot ? bot.name : (mode === 'admin' ? 'Новый официальный бот' : 'Новый торговый бот')}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-[30px] w-[30px] items-center justify-center rounded-md border border-white/[.08] bg-white/[.04] text-slate-300 hover:bg-white/[.08]"
-          >
-            <X size={14} />
-          </button>
-        </div>
-        )}
+    <div className={embedded ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : BOT_EDITOR_OVERLAY}>
+      <div className={embedded ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : BOT_EDITOR_PANEL}>
+        {!embedded && <BotEditorHeader
+          title={bot ? (mode === 'admin' ? 'Редактировать NovaBot' : 'Редактировать бота')
+            : (mode === 'admin' ? 'Создать NovaBot' : 'Создать бота')}
+          subtitle={bot ? bot.name : (mode === 'admin' ? 'Новый официальный бот' : 'Новый торговый бот')}
+          avatar={avatarUrl}
+          onClose={onClose}
+        />}
 
         {/* outer tabs */}
         <div className="flex border-b border-white/[.06] px-5">
@@ -856,13 +888,14 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                 </div>
               )}
               <div className="flex flex-col gap-4">
-              {bot && (
+              {bot && !managesStructureEntry && (
                 <div className="flex items-start gap-2 rounded-lg border border-blue-500/30 bg-blue-500/[.08] px-3 py-2.5 text-[11.5px] text-blue-300 leading-relaxed">
                   <span className="mt-px shrink-0 text-blue-400">ℹ</span>
                   <span>Изменения <strong className="text-blue-200">SL/TP и параметров сетки</strong> применятся немедленно ко всем активным стратегиям. Новые стратегии также будут созданы с новыми настройками. Тип стратегии нельзя менять при активных позициях.</span>
                 </div>
               )}
               {/* strategy type selector */}
+              {!managesStructureEntry && (
               <div className="flex items-center gap-3">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Тип стратегии</span>
                 <div className="flex gap-1">
@@ -882,6 +915,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                   ))}
                 </div>
               </div>
+              )}
 
               {/* strategy sub-tabs */}
               <div className="flex gap-0 rounded-lg border border-white/[.06] bg-white/[.015] p-0.5">
@@ -901,6 +935,55 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                 ))}
               </div>
 
+              {managesStructureEntry && (
+                <div className="grid grid-cols-2 gap-3 items-end">
+                  <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+                    <div>
+                      <label className={labelCls}>
+                        Плечо&nbsp;<span className="font-bold text-white">×{config.leverage ?? 5}</span>
+                        {instrInfo && <span className="ml-1.5 text-[10px] text-slate-500">макс. ×{instrInfo.max_leverage}</span>}
+                        <Tip text="Кратность заёмных средств; при выборе «Макс.» используется доступное плечо символа." />
+                      </label>
+                      <LeverageSlider
+                        value={config.leverage ?? 5}
+                        max={instrInfo?.max_leverage ?? 100}
+                        disabled={leverageMax}
+                        color={getBotKindMeta(initialKind ?? 'signal').color}
+                        onChange={value => { setLeverageMax(false); patch({ leverage: value }); }}
+                        className="mt-2"
+                      />
+                      <div className="flex justify-between text-[10px] text-gray-500 mt-0.5">
+                        <span>×1</span>
+                        <span>×{instrInfo?.max_leverage ?? 100}</span>
+                      </div>
+                    </div>
+                    <div className="self-end min-w-[96px]">
+                      <Toggle
+                        options={[{ label: 'Фикс.', value: 'fixed' }, { label: 'Макс.', value: 'max' }]}
+                        value={leverageMax ? 'max' : 'fixed'}
+                        onChange={value => {
+                          const isMax = value === 'max'
+                          setLeverageMax(isMax)
+                          if (isMax) patch({ leverage: instrInfo?.max_leverage ?? 100 })
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className={labelCls}>
+                      Размер позиции, USDT
+                      <Tip text="Объём позиции задаётся на уровне бота и применяется ко всем монетам, по которым сработает этот сигнал." />
+                    </label>
+                    <MxNum
+                      value={config.structure_size_usdt ?? 20}
+                      onChange={value => patch({ structure_size_usdt: value })}
+                      ariaLabel="Размер позиции, USDT"
+                      cls={inputCls}
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* sub-tab content */}
               {stratTab === 'entry' && (
                 <div className="flex flex-col gap-3">
@@ -919,6 +1002,12 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                     </p>
                   </div>
 
+                  {managesStructureEntry ? (
+                    <div className="rounded-lg border border-white/10 bg-white/[.04] px-3 py-2.5 text-xs text-slate-400">
+                      <p className="font-semibold text-slate-200">Управляется сигналом</p>
+                      <p className="mt-1">На Bybit бот отправляет рыночный ордер в шорт с биржевым стопом за подтверждённым максимумом. После исполнения выставляется тейк-профит на 1R от фактической цены входа.</p>
+                    </div>
+                  ) : <>
                   <div>
                     <label className={labelCls}>
                       Направление
@@ -950,6 +1039,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                       onChange={v => patch({ entry_order_type: v as StrategyConfig['entry_order_type'] })}
                     />
                   </div>
+                  </>}
 
                   <div>
                     <label className={labelCls}>
@@ -981,6 +1071,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                     />
                   </div>
 
+                  {!managesStructureEntry && (
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className={labelCls}>
@@ -1010,10 +1101,11 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                       />
                     </div>
                   </div>
+                  )}
                 </div>
               )}
 
-              {stratTab === 'grid' && (
+              {!managesStructureEntry && stratTab === 'grid' && (
                 <div className="flex flex-col gap-4">
 
                   {/* ── Депозит + Плечо ── */}
@@ -1152,7 +1244,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                 </div>
               )}
 
-              {stratTab === 'matrix' && (() => {
+              {!managesStructureEntry && stratTab === 'matrix' && (() => {
                 const colGrid = 'grid grid-cols-[30px_1fr_1fr_6px_1fr_1fr_1fr_1fr_42px_36px_18px] gap-[3px] items-center';
                 const sep = <div className="flex items-center justify-center"><div className="w-px h-[20px] bg-gray-700/60" /></div>;
                 const isShort = config.direction === 'short';
@@ -1418,7 +1510,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                 );
               })()}
 
-              {stratTab === 'params' && (
+              {!managesStructureEntry && stratTab === 'params' && (
                 <div className="flex flex-col gap-4">
                   <div className="grid grid-cols-2 gap-3">
                     <div>
@@ -1472,7 +1564,12 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                 </div>
               )}
 
-              {stratTab === 'exit' && (
+              {stratTab === 'exit' && (managesStructureEntry ? (
+                <div className="rounded-lg border border-white/10 bg-white/[.04] px-3 py-2.5 text-xs text-slate-400">
+                  <p className="font-semibold text-slate-200">Управляется сигналом</p>
+                  <p className="mt-1">Биржевой стоп отправляется вместе с ордером на вход. После исполнения бот выставляет тейк-профит на 1R от фактической цены входа.</p>
+                </div>
+              ) : (
                 <div className="flex flex-col gap-4">
                   {/* TP / Trailing Stop */}
                   <div className="rounded-lg border border-green-900/50 bg-green-950/20 p-3 space-y-3">
@@ -1638,7 +1735,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                   </div>
 
                 </div>
-              )}
+              ))}
               </div>
             </div>
           )}
@@ -1654,6 +1751,7 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                 </div>
                 <SignalPickerField
                   configs={(config.activation_signals as SignalConfig[]) ?? []}
+                  allowBotEntryOnly={allowStructureEntry}
                   onChange={v => {
                     const keys = new Set((v as SignalConfig[]).map(sigPriorityKey));
                     const keep = config.priority_signal && keys.has(config.priority_signal)
@@ -1664,6 +1762,21 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
                   priorityKey={config.priority_signal as string | undefined}
                   onPriorityChange={key => patch({ priority_signal: key })}
                 />
+                {accountExchange === 'bybit' && !selectedPaperId && (
+                  <StockMetalsConsentField
+                    accountId={selectedAccountId}
+                    enabled={stockMetalsConsent.auto_agree_bybit_stock_metals}
+                    onChange={enabled => patch({
+                      auto_agree_bybit_stock_metals: enabled,
+                      bybit_stock_metals_account_id: enabled ? selectedAccountId : undefined,
+                    })}
+                  />
+                )}
+                {managesStructureEntry && (
+                  <p className="mt-2 text-[11px] text-slate-400">
+                    Параметры сигнала применяются к следующим входам. Уровни открытых позиций сохраняются.
+                  </p>
+                )}
                 {((config.activation_signals as SignalConfig[] | undefined)?.length ?? 0) === 0 && (
                   <div className="mt-2 flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/[.08] px-3 py-2.5">
                     <span className="mt-0.5 shrink-0 text-[14px] text-amber-400">⚠️</span>
@@ -1910,18 +2023,20 @@ export const BotForm = forwardRef<BotFormHandle, Props>(function BotForm(
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 /** Numeric input for matrix level cells (non-nullable) */
-function MxNum({ value, onChange, cls, err, disabled }: {
+function MxNum({ value, onChange, cls, err, disabled, ariaLabel }: {
   value: number;
   onChange: (v: number) => void;
   cls?: string;
   err?: string | null;
   disabled?: boolean;
+  ariaLabel?: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   return (
     <div className="relative group">
       <input
         type="text" inputMode="decimal"
+        aria-label={ariaLabel}
         disabled={disabled}
         value={draft !== null ? draft : value}
         onChange={e => { setDraft(e.target.value); const n = parseFloat(e.target.value); if (!isNaN(n)) onChange(n); }}

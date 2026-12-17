@@ -104,3 +104,31 @@ input[type=range].lever-slider:disabled::-webkit-slider-thumb {
   0%   { transform: scale(1);   opacity: 0.70; }
   100% { transform: scale(2.2); opacity: 0;    }
 }
+/* Shared workspace background and terminal strategy spacing */
+main.flex-1[class~="dark:text-gray-100"] {
+  --sis-canvas: #182132;
+  background-color: var(--sis-canvas);
+}
+main.flex-1 > [class~="bg-[#0a0d14]"],
+main.flex-1 > [style*="min-height: 100vh"],
+main.flex-1 [class~="dark:bg-[#07070f]"] {
+  background-color: var(--sis-canvas, #182132) !important;
+}
+main.flex-1 [class~="dark:bg-[#07070f]"] [class~="dark:bg-gray-900/50"].rounded-xl {
+  background-color: #0c1018;
+}
+main.flex-1 .strategies-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  background-color: #202c40;
+}
+main.flex-1 .strategies-scroll > :not([hidden]) {
+  flex: none;
+  margin-block: 0;
+}
+main.flex-1 .strategies-scroll > div:has(> .rounded-xl.font-sans) {
+  background-color: #0c1018;
+  border-radius: 12px;
+}

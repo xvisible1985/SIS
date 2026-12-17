@@ -28,6 +28,8 @@ export type Trigger = TriggerSignal | TriggerPnl;
 export type BotKind = 'signal' | 'parser' | 'hedge' | 'matrix' | 'multi';
 
 export type StrategyConfig = {
+  auto_agree_bybit_stock_metals?: boolean;
+  bybit_stock_metals_account_id?: string;
   bot_kind?: BotKind;
   symbol?: string;
   category?: string;
@@ -35,6 +37,7 @@ export type StrategyConfig = {
   strategy_type?: 'grid' | 'matrix' | 'als';
   entry_order_type?: 'limit' | 'stop_market';
   leverage?: number;
+  structure_size_usdt?: number;
   margin_type?: 'isolated' | 'cross';
   hedge_mode?: boolean;
   grid_levels?: number;

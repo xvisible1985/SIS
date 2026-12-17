@@ -16,6 +16,8 @@ import (
 
 // InstrumentInfo holds the precision rules for a trading pair.
 type InstrumentInfo struct {
+	SymbolType       string
+	BaseCoin         string
 	TickSize         float64 // price tick size
 	QtyStep          float64 // lot size step
 	MinQty           float64 // minimum order qty
@@ -50,6 +52,8 @@ func GetInstrumentInfo(ctx context.Context, creds Credentials, category, symbol 
 	var resp struct {
 		Result struct {
 			List []struct {
+				SymbolType    string `json:"symbolType"`
+				BaseCoin      string `json:"baseCoin"`
 				LotSizeFilter struct {
 					QtyStep          string `json:"qtyStep"`
 					MinOrderQty      string `json:"minOrderQty"`
@@ -69,7 +73,7 @@ func GetInstrumentInfo(ctx context.Context, creds Credentials, category, symbol 
 	step, _ := strconv.ParseFloat(item.LotSizeFilter.QtyStep, 64)
 	minQty, _ := strconv.ParseFloat(item.LotSizeFilter.MinOrderQty, 64)
 	minNotional, _ := strconv.ParseFloat(item.LotSizeFilter.MinNotionalValue, 64)
-	info := InstrumentInfo{TickSize: tick, QtyStep: step, MinQty: minQty, MinNotionalValue: minNotional}
+	info := InstrumentInfo{SymbolType: item.SymbolType, BaseCoin: item.BaseCoin, TickSize: tick, QtyStep: step, MinQty: minQty, MinNotionalValue: minNotional}
 
 	instrMu.Lock()
 	instrCache[key] = instrEntry{info: info, at: time.Now()}
@@ -132,6 +136,8 @@ func EnsureMinNotional(qty, qtyStep, price, minNotional float64) float64 {
 
 // PubInstrumentInfo holds exchange-enforced limits exposed to the frontend.
 type PubInstrumentInfo struct {
+	SymbolType       string  `json:"symbol_type,omitempty"`
+	BaseCoin         string  `json:"base_coin,omitempty"`
 	TickSize         float64 `json:"tick_size"`
 	QtyStep          float64 `json:"qty_step"`
 	MinQty           float64 `json:"min_qty"`
@@ -178,6 +184,8 @@ func GetPublicInstrumentInfo(ctx context.Context, category, symbol string) (PubI
 		RetCode int `json:"retCode"`
 		Result  struct {
 			List []struct {
+				SymbolType     string `json:"symbolType"`
+				BaseCoin       string `json:"baseCoin"`
 				LeverageFilter struct {
 					MaxLeverage string `json:"maxLeverage"`
 				} `json:"leverageFilter"`
@@ -198,6 +206,8 @@ func GetPublicInstrumentInfo(ctx context.Context, category, symbol string) (PubI
 
 	item := result.Result.List[0]
 	info := PubInstrumentInfo{
+		SymbolType:       item.SymbolType,
+		BaseCoin:         item.BaseCoin,
 		TickSize:         parseF64(item.PriceFilter.TickSize),
 		QtyStep:          parseF64(item.LotSizeFilter.QtyStep),
 		MinQty:           parseF64(item.LotSizeFilter.MinOrderQty),

@@ -104,3 +104,20 @@ describe('OrderForm — Plan #4b/#4c exchange-aware precision', () => {
     expect(sentOrder.qty).toBe('13')
   })
 })
+
+it('routes paper orders through the injected transport without a real account lookup', async () => {
+  const place = vi.fn().mockResolvedValue({ ok: true })
+  const cancel = vi.fn().mockResolvedValue({ ok: true })
+  vi.clearAllMocks()
+  render(
+    <OrderForm accountId="virtual" symbol="BTCUSDT" onSymbolChange={() => {}} lastPrice="50000" orders={[]} hedgeMode={false}
+      paper={{ exchange: 'binance', place, cancel }} />
+  )
+  fireEvent.change(screen.getByTestId('order-price-input'), { target: { value: '50100' } })
+  fireEvent.change(screen.getByTestId('order-qty-input'), { target: { value: '0.5' } })
+  fireEvent.click(screen.getByTestId('order-submit-button'))
+  await waitFor(() => expect(place).toHaveBeenCalledWith(expect.objectContaining({ account_id: 'virtual', symbol: 'BTCUSDT' })))
+  expect(traderApi.placeOrder).not.toHaveBeenCalled()
+  expect(traderApi.setLeverage).not.toHaveBeenCalled()
+  expect(accountsApi.listAccounts).not.toHaveBeenCalled()
+})

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"sis/pkg/trader"
@@ -461,7 +462,7 @@ func (sr *StrategyRunner) alsRestoreFromMemory(ctx context.Context, currentPrice
 	ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "als_sl"}
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:           sr.strategy.Symbol,
 		Category:         sr.strategy.Category,
 		Side:             m.side,
@@ -614,7 +615,7 @@ func (sr *StrategyRunner) alsPlaceLevelStop(ctx context.Context, l *GridLevel, f
 	ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "als_sl"}
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:           sr.strategy.Symbol,
 		Category:         sr.strategy.Category,
 		Side:             closeSide,
@@ -806,6 +807,20 @@ func (sr *StrategyRunner) alsPriceTick(ctx context.Context, currentPrice float64
 
 	for i := range sr.levels {
 		l := &sr.levels[i]
+		if sr.runner.exchangeName == "binance" && l.Status == LevelPlaced && l.ExchangeOrderID != "" {
+			order, _, err := sr.runner.Exchange().FetchOrderById(ctx, sr.strategy.Category, sr.strategy.Symbol, l.ExchangeOrderID)
+			if err == nil && order.OrderStatus == "Filled" {
+				if price, err := strconv.ParseFloat(order.AvgPrice, 64); err == nil && price > 0 {
+					sr.handleAlsLevelFill(ctx, l.ID, price)
+				}
+				continue
+			}
+			// Reactive entry orders are sent at market. They must never enter the
+			// conditional-order cancel/replace path while awaiting confirmation.
+			if strings.Contains(l.ExchangeLinkID, "-als-") {
+				continue
+			}
+		}
 		// Exchange-order mode was switched off while this level still had a real
 		// conditional order resting on the exchange — cancel it and fall back to pending
 		// so the reactive/virtual path below picks the threshold back up on this same
@@ -935,7 +950,7 @@ func (sr *StrategyRunner) alsPlaceTopUp(ctx context.Context, l *GridLevel, trigg
 	ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "level"}
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:      sr.strategy.Symbol,
 		Category:    sr.strategy.Category,
 		Side:        side,
@@ -1060,7 +1075,7 @@ func (sr *StrategyRunner) alsSyncExchangeLevel(ctx context.Context, l *GridLevel
 	ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "level"}
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:           sr.strategy.Symbol,
 		Category:         sr.strategy.Category,
 		Side:             side,
@@ -1144,7 +1159,8 @@ func (sr *StrategyRunner) launchAlsPriceMonitor() {
 	se := sr.runner.signalEngine
 	sr.mu.Unlock()
 
-	if se == nil {
+	// Binance ALS uses its own exchange adapter for mark prices.
+	if se == nil || sr.runner.exchangeName == "binance" {
 		go sr.runAlsPriceMonitorPolling(ctx, cancel, stratID, symbol)
 		return
 	}
@@ -1184,8 +1200,7 @@ func (sr *StrategyRunner) launchAlsPriceMonitor() {
 	}()
 }
 
-// runAlsPriceMonitorPolling is the REST fallback when signalEngine is nil — mirrors
-// runMatrixPriceMonitorPolling exactly.
+// runAlsPriceMonitorPolling reads mark prices from the strategy account’s exchange.
 func (sr *StrategyRunner) runAlsPriceMonitorPolling(ctx context.Context, cancel context.CancelFunc, stratID, symbol string) {
 	defer cancel()
 	sr.mu.Lock()

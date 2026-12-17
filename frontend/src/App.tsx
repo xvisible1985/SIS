@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider } from './hooks/useAuth'
-import { AccountProvider } from './contexts/AccountContext'
+import { AccountProvider, useSelectedAccount } from './contexts/AccountContext'
+import type { ReactNode } from 'react'
 import { ProtectedRoute, AdminRoute } from './components/ProtectedRoute'
 import { Layout } from './components/Layout'
 import { AuthPage } from './pages/AuthPage'
@@ -12,6 +13,7 @@ import { OptimizerPage } from './pages/OptimizerPage'
 import { WebhooksPage } from './pages/WebhooksPage'
 import { AccountsPage } from './pages/AccountsPage'
 import { TerminalPage } from './pages/TerminalPage'
+import { StrategyArchivePage } from './pages/StrategyArchivePage'
 import { SignalsPage } from './pages/SignalsPage'
 import { AdminPage }   from './pages/AdminPage'
 import { SignalChartPage } from './pages/SignalChartPage'
@@ -31,6 +33,11 @@ function HomeRoute() {
   return isMobile ? <Navigate to="/terminal" replace /> : <DashboardPage />
 }
 
+function AccountScopedLayout({ children }: { children: ReactNode }) {
+  const { selectedAccountId, selectedPaperId } = useSelectedAccount()
+  return <Layout key={selectedPaperId || selectedAccountId || 'no-account'}>{children}</Layout>
+}
+
 export default function App() {
   return (
     <AuthProvider>
@@ -44,7 +51,7 @@ export default function App() {
             path="/*"
             element={
               <ProtectedRoute>
-                <Layout>
+                <AccountScopedLayout>
                   <Routes>
                     <Route path="" element={<HomeRoute />} />
                     <Route path="dashboard" element={<DashboardPage />} />
@@ -56,6 +63,7 @@ export default function App() {
                     <Route path="signals/:id/backtest" element={<BacktestPage />} />
                     <Route path="signals/:id/optimize" element={<OptimizerPage />} />
                     <Route path="terminal" element={<TerminalPage />} />
+                    <Route path="terminal/archive" element={<StrategyArchivePage />} />
                     <Route path="signals" element={<SignalsPage />} />
                     <Route path="bots" element={<BotsPage />} />
                     <Route path="trade-history" element={<TradeHistoryPage />} />
@@ -69,7 +77,7 @@ export default function App() {
                     <Route path="help" element={<HelpPage />} />
                     <Route path="*" element={<Navigate to="/" replace />} />
                   </Routes>
-                </Layout>
+                </AccountScopedLayout>
               </ProtectedRoute>
             }
           />

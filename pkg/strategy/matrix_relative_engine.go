@@ -197,6 +197,9 @@ func (sr *StrategyRunner) matrixTriggerRelativeVirtualLevel(ctx context.Context,
 // same order-placement logic as the original attempt, not a parallel copy of it.
 // Must be called with sr.mu held.
 func (sr *StrategyRunner) matrixPlaceRelativeVirtualOrder(ctx context.Context, l *GridLevel, currentPrice float64) {
+	if sr.runner.matrixEntriesPaused() {
+		return
+	}
 	// Risk gate — same account-wide margin pause / per-symbol notional cap as
 	// placeMatrixLevel (see risk.go). Virtual/relative-slot orders bypass placeMatrixLevel
 	// entirely (it no-ops for virtual levels — "handled by the price monitor" — see its
@@ -225,7 +228,7 @@ func (sr *StrategyRunner) matrixPlaceRelativeVirtualOrder(ctx context.Context, l
 	ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "level"}
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	req := trader.OrderRequest{
 		Symbol:      sr.strategy.Symbol,
 		Category:    sr.strategy.Category,
 		Side:        l.Side,
@@ -233,9 +236,13 @@ func (sr *StrategyRunner) matrixPlaceRelativeVirtualOrder(ctx context.Context, l
 		Qty:         l.Qty,
 		PositionIdx: positionIdxForOpen(sr.strategy.HedgeMode, l.Side),
 		OrderLinkId: linkID,
-	})
+	}
+	result, err := sr.placeOrder(ctx, req)
 	if err != nil {
 		sr.runner.UnregisterOrder(linkID)
+		if sr.pauseMatrixEntriesOnBalanceError(ctx, err, req, currentPrice) {
+			return
+		}
 		if isMinOrderValue(err) {
 			sr.warn(ctx, fmt.Sprintf("Matrix relative virtual %s: объём ордера слишком мал (qty=%s) — слот пропущен", slotLabel(l.Slot), l.Qty))
 			l.Status = LevelCancelled
@@ -392,6 +399,9 @@ func (sr *StrategyRunner) matrixNextRelativeSlotPreview(side string) (slot int, 
 // full symmetric chain in both directions, not just the primary accumulation side.
 // Must be called with sr.mu held.
 func (sr *StrategyRunner) matrixRelativeExpand(ctx context.Context, side string, currentPrice float64) {
+	if sr.runner.matrixEntriesPaused() {
+		return
+	}
 	// A slot already sitting on this side without ever reaching 'placed' means a prior
 	// attempt didn't complete — retry it instead of trying to create a new one (which
 	// matrixNextRelativeSlot below would refuse to do anyway while it's still pending).

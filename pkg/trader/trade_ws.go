@@ -26,12 +26,12 @@ type tradeResp struct {
 // Each request is individually signed via the "header" field (per-request auth).
 // Falls back to REST if not connected.
 type TradeStream struct {
-	creds        Credentials
-	mu           sync.Mutex
-	conn         *websocket.Conn // nil when not connected
-	seq          int64
-	pending      map[string]chan tradeResp
-	wsDisabled   bool // set after permanent WS permission error (10005) to skip WS and use REST directly
+	creds      Credentials
+	mu         sync.Mutex
+	conn       *websocket.Conn // nil when not connected
+	seq        int64
+	pending    map[string]chan tradeResp
+	wsDisabled bool // set after permanent WS permission error (10005) to skip WS and use REST directly
 }
 
 func NewTradeStream(creds Credentials) *TradeStream {
@@ -231,27 +231,27 @@ func (ts *TradeStream) PlaceOrder(ctx context.Context, req OrderRequest) (OrderR
 				return result, nil
 			}
 			/*
-			// Auto-sign trading agreement and retry once on WS.
-			if isAgreementError(resp.RetCode) {
-				if signErr := trySignAgreement(ctx, ts.creds); signErr == nil {
-					resp2, err2 := ts.sendReq(ctx, "order.create", []any{req})
-					if err2 == nil && resp2.RetCode == 0 {
-						var result OrderResult
-						if err := json.Unmarshal(resp2.Data, &result); err != nil {
-							return OrderResult{}, fmt.Errorf("parse PlaceOrder response: %w", err)
+				// Auto-sign trading agreement and retry once on WS.
+				if isAgreementError(resp.RetCode) {
+					if signErr := trySignAgreement(ctx, ts.creds); signErr == nil {
+						resp2, err2 := ts.sendReq(ctx, "order.create", []any{req})
+						if err2 == nil && resp2.RetCode == 0 {
+							var result OrderResult
+							if err := json.Unmarshal(resp2.Data, &result); err != nil {
+								return OrderResult{}, fmt.Errorf("parse PlaceOrder response: %w", err)
+							}
+							return result, nil
 						}
-						return result, nil
+						if err2 == nil {
+							return OrderResult{}, fmt.Errorf("bybit: retCode=%d: %s", resp2.RetCode, resp2.RetMsg)
+						}
+						log.Printf("trader trade ws: PlaceOrder retry after agreement failed (%v)", err2)
+					} else {
+						log.Printf("trader trade ws: PlaceOrder agreement sign failed: %v", signErr)
 					}
-					if err2 == nil {
-						return OrderResult{}, fmt.Errorf("bybit: retCode=%d: %s", resp2.RetCode, resp2.RetMsg)
-					}
-					log.Printf("trader trade ws: PlaceOrder retry after agreement failed (%v)", err2)
-				} else {
-					log.Printf("trader trade ws: PlaceOrder agreement sign failed: %v", signErr)
 				}
-			}
 			*/
-			return OrderResult{}, fmt.Errorf("bybit: retCode=%d: %s", resp.RetCode, resp.RetMsg)
+			return OrderResult{}, &BybitAPIError{Code: resp.RetCode, Message: resp.RetMsg}
 		}
 		if err != nil {
 			log.Printf("trader trade ws: PlaceOrder fallback (%v)", err)
@@ -279,39 +279,39 @@ func (ts *TradeStream) PlaceOrderBatch(ctx context.Context, req BatchPlaceReques
 					return nil, err
 				}
 				/*
-				// If any item failed due to a missing trading agreement, sign it
-				// and fall back to REST (which handles per-item retries).
-				for _, r := range results {
-					if isAgreementError(r.Code) {
-						signErr := trySignAgreement(ctx, ts.creds)
-						if signErr == nil {
-							return PlaceOrderBatch(ctx, ts.creds, req)
+					// If any item failed due to a missing trading agreement, sign it
+					// and fall back to REST (which handles per-item retries).
+					for _, r := range results {
+						if isAgreementError(r.Code) {
+							signErr := trySignAgreement(ctx, ts.creds)
+							if signErr == nil {
+								return PlaceOrderBatch(ctx, ts.creds, req)
+							}
+							log.Printf("trader trade ws: PlaceOrderBatch per-item agreement sign failed: %v", signErr)
+							break
 						}
-						log.Printf("trader trade ws: PlaceOrderBatch per-item agreement sign failed: %v", signErr)
-						break
 					}
-				}
 				*/
 				return results, nil
 			}
 			/*
-			// Auto-sign trading agreement and retry once on WS.
-			if isAgreementError(resp.RetCode) {
-				if signErr := trySignAgreement(ctx, ts.creds); signErr == nil {
-					resp2, err2 := ts.sendReq(ctx, "order.create-batch", []any{req})
-					if err2 == nil && resp2.RetCode == 0 {
-						return parseBatchPlaceWSResp(resp2.Data, resp2.RetExtInfo)
+				// Auto-sign trading agreement and retry once on WS.
+				if isAgreementError(resp.RetCode) {
+					if signErr := trySignAgreement(ctx, ts.creds); signErr == nil {
+						resp2, err2 := ts.sendReq(ctx, "order.create-batch", []any{req})
+						if err2 == nil && resp2.RetCode == 0 {
+							return parseBatchPlaceWSResp(resp2.Data, resp2.RetExtInfo)
+						}
+						if err2 == nil {
+							return nil, fmt.Errorf("bybit: retCode=%d: %s", resp2.RetCode, resp2.RetMsg)
+						}
+						log.Printf("trader trade ws: PlaceOrderBatch retry after agreement failed (%v)", err2)
+					} else {
+						log.Printf("trader trade ws: PlaceOrderBatch agreement sign failed: %v", signErr)
 					}
-					if err2 == nil {
-						return nil, fmt.Errorf("bybit: retCode=%d: %s", resp2.RetCode, resp2.RetMsg)
-					}
-					log.Printf("trader trade ws: PlaceOrderBatch retry after agreement failed (%v)", err2)
-				} else {
-					log.Printf("trader trade ws: PlaceOrderBatch agreement sign failed: %v", signErr)
 				}
-			}
 			*/
-			return nil, fmt.Errorf("bybit: retCode=%d: %s", resp.RetCode, resp.RetMsg)
+			return nil, &BybitAPIError{Code: resp.RetCode, Message: resp.RetMsg}
 		}
 		if err != nil {
 			log.Printf("trader trade ws: PlaceOrderBatch fallback (%v)", err)

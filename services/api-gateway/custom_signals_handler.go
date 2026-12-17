@@ -12,11 +12,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"sis/pkg/signal"
 )
 
@@ -73,10 +75,10 @@ type comboPreviewComponent struct {
 // POST /signals/combo-preview
 func (s *Server) SignalComboPreview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Symbol     string                   `json:"symbol"`
-		Interval   string                   `json:"interval"`
-		Limit      int                      `json:"limit"`
-		Components []comboPreviewComponent  `json:"components"`
+		Symbol     string                  `json:"symbol"`
+		Interval   string                  `json:"interval"`
+		Limit      int                     `json:"limit"`
+		Components []comboPreviewComponent `json:"components"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -151,11 +153,13 @@ type customSignalComponentRow struct {
 }
 
 type customSignalRow struct {
-	ID         string                      `json:"id"`
-	Name       string                      `json:"name"`
-	Badge      string                      `json:"badge"`
-	CreatedAt  string                      `json:"created_at"`
-	Components []customSignalComponentRow  `json:"components"`
+	ID         string                     `json:"id"`
+	Name       string                     `json:"name"`
+	Badge      string                     `json:"badge"`
+	CardStyle  string                     `json:"card_style"`
+	Pinned     bool                       `json:"pinned"`
+	CreatedAt  string                     `json:"created_at"`
+	Components []customSignalComponentRow `json:"components"`
 }
 
 // ListCustomSignals returns the caller's own saved combos, each with its resolved
@@ -165,11 +169,11 @@ type customSignalRow struct {
 func (s *Server) ListCustomSignals(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDFromCtx(r.Context())
 	rows, err := s.pool.Query(r.Context(),
-		`SELECT cs.id::text, cs.name, cs.badge, cs.created_at::text, csc.component_signal_id, COALESCE(st.name, csc.component_signal_id), csc.params
+		`SELECT cs.id::text, cs.name, cs.badge, cs.card_style, cs.pinned, cs.created_at::text, csc.component_signal_id, COALESCE(st.name, csc.component_signal_id), csc.params
 		 FROM custom_signals cs
 		 JOIN custom_signal_components csc ON csc.custom_signal_id = cs.id
 		 LEFT JOIN signal_types st ON st.id = csc.component_signal_id
-		 WHERE cs.owner_id = $1
+		 WHERE cs.owner_id = $1 AND cs.deleted_at IS NULL
 		 ORDER BY cs.created_at DESC, csc.position ASC`,
 		userID,
 	)
@@ -182,15 +186,16 @@ func (s *Server) ListCustomSignals(w http.ResponseWriter, r *http.Request) {
 	order := make([]string, 0)
 	byID := make(map[string]*customSignalRow)
 	for rows.Next() {
-		var id, name, badge, createdAt, compID, compName string
+		var id, name, badge, cardStyle, createdAt, compID, compName string
+		var pinned bool
 		var rawParams []byte
-		if err := rows.Scan(&id, &name, &badge, &createdAt, &compID, &compName, &rawParams); err != nil {
+		if err := rows.Scan(&id, &name, &badge, &cardStyle, &pinned, &createdAt, &compID, &compName, &rawParams); err != nil {
 			writeError(w, http.StatusInternalServerError, "scan error")
 			return
 		}
 		cs, ok := byID[id]
 		if !ok {
-			cs = &customSignalRow{ID: id, Name: name, Badge: badge, CreatedAt: createdAt}
+			cs = &customSignalRow{ID: id, Name: name, Badge: badge, CardStyle: cardStyle, Pinned: pinned, CreatedAt: createdAt}
 			byID[id] = cs
 			order = append(order, id)
 		}
@@ -215,6 +220,7 @@ func (s *Server) CreateCustomSignal(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name       string                  `json:"name"`
 		Badge      string                  `json:"badge"`
+		CardStyle  string                  `json:"card_style"`
 		Components []comboPreviewComponent `json:"components"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -224,6 +230,15 @@ func (s *Server) CreateCustomSignal(w http.ResponseWriter, r *http.Request) {
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	req.CardStyle = strings.TrimSpace(req.CardStyle)
+	switch req.CardStyle {
+	case "":
+		req.CardStyle = "standard"
+	case "standard", "compact", "accent":
+	default:
+		writeError(w, http.StatusBadRequest, "card_style must be standard, compact or accent")
 		return
 	}
 	req.Badge = strings.ToUpper(strings.TrimSpace(req.Badge))
@@ -238,6 +253,10 @@ func (s *Server) CreateCustomSignal(w http.ResponseWriter, r *http.Request) {
 	for _, c := range req.Components {
 		if c.SignalID == "" {
 			writeError(w, http.StatusBadRequest, "component signal_id required")
+			return
+		}
+		if c.SignalID == signal.StructureBreakShortName {
+			writeError(w, http.StatusBadRequest, "Слом восходящей структуры доступен только в SignalBot")
 			return
 		}
 		if _, err := signal.Build(signal.Config{Name: c.SignalID, Params: c.Params}); err != nil {
@@ -256,8 +275,8 @@ func (s *Server) CreateCustomSignal(w http.ResponseWriter, r *http.Request) {
 
 	var id string
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO custom_signals (owner_id, name, badge) VALUES ($1, $2, $3) RETURNING id`,
-		userID, req.Name, req.Badge,
+		`INSERT INTO custom_signals (owner_id, name, badge, card_style) VALUES ($1, $2, $3, $4) RETURNING id`,
+		userID, req.Name, req.Badge, req.CardStyle,
 	).Scan(&id); err != nil {
 		writeError(w, http.StatusInternalServerError, "db error")
 		return
@@ -281,40 +300,93 @@ func (s *Server) CreateCustomSignal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
 }
 
-// DeleteCustomSignal removes a combo owned by the caller. Any webhook alerts built on it
-// cascade-delete at the DB level (custom_signal_id ON DELETE CASCADE) — unsubscribed from
-// the live signal engine first so no orphaned callback keeps referencing a deleted alert.
-// DELETE /custom-signals/{id}
-func (s *Server) DeleteCustomSignal(w http.ResponseWriter, r *http.Request) {
-	userID := UserIDFromCtx(r.Context())
-	id := chi.URLParam(r, "id")
-
-	rows, err := s.pool.Query(r.Context(),
-		`SELECT id FROM webhooks WHERE custom_signal_id=$1 AND owner_id=$2`, id, userID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "db error")
+// SetCustomSignalPinned toggles display in the authenticated owner's catalog.
+func (s *Server) SetCustomSignalPinned(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Pinned *bool `json:"pinned"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.Pinned == nil {
+		writeError(w, http.StatusBadRequest, "Укажите, нужно ли добавить сигнал в пул")
 		return
 	}
-	var webhookIDs []string
-	for rows.Next() {
-		var whID string
-		if rows.Scan(&whID) == nil {
-			webhookIDs = append(webhookIDs, whID)
-		}
-	}
-	rows.Close()
-	for _, whID := range webhookIDs {
-		s.signalEngine.Unsubscribe(whID)
-	}
-
-	tag, err := s.pool.Exec(r.Context(),
-		`DELETE FROM custom_signals WHERE id=$1 AND owner_id=$2`, id, userID)
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE custom_signals SET pinned=$3
+		WHERE id::text=$1 AND owner_id=$2 AND deleted_at IS NULL`,
+		chi.URLParam(r, "id"), UserIDFromCtx(r.Context()), *req.Pinned)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "db error")
+		writeError(w, http.StatusInternalServerError, "Не удалось обновить размещение сигнала")
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		writeError(w, http.StatusNotFound, "custom signal not found")
+		writeError(w, http.StatusNotFound, "Пользовательский сигнал не найден")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// DeleteCustomSignal hides an unused combination from both personal catalogs.
+// Keep its definition for in-flight writes to strategy configs, which store JSON
+// references. A concurrent edit must never remove a trading condition silently.
+func (s *Server) DeleteCustomSignal(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	userID := UserIDFromCtx(r.Context())
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Не удалось удалить сигнал")
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	var id string
+	err = tx.QueryRow(ctx, `
+		SELECT id::text FROM custom_signals
+		WHERE id::text=$1 AND owner_id=$2 AND deleted_at IS NULL
+		FOR UPDATE`, chi.URLParam(r, "id"), userID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "Пользовательский сигнал не найден")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Не удалось удалить сигнал")
+		return
+	}
+
+	var webhook, bot, strategy bool
+	err = tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM webhooks WHERE custom_signal_id=$1::uuid),
+		       EXISTS (SELECT 1 FROM bots WHERE jsonb_path_exists(
+		           jsonb_build_array(strategy_config, triggers),
+		           '$.**.custom_signal_id ? (@ == $combo)', jsonb_build_object('combo', $1::uuid))),
+		       EXISTS (SELECT 1 FROM strategies WHERE jsonb_path_exists(
+		           jsonb_build_array(signal_configs, tp_signal_configs, sl_signal_configs, matrix_levels),
+		           '$.**.custom_signal_id ? (@ == $combo)', jsonb_build_object('combo', $1::uuid)))`,
+		id).Scan(&webhook, &bot, &strategy)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Не удалось проверить, где используется сигнал")
+		return
+	}
+
+	var dependencies []string
+	if webhook {
+		dependencies = append(dependencies, "вебхуки")
+	}
+	if bot {
+		dependencies = append(dependencies, "боты")
+	}
+	if strategy {
+		dependencies = append(dependencies, "стратегии")
+	}
+	if len(dependencies) != 0 {
+		writeError(w, http.StatusConflict, "Сигнал используется. Сначала уберите его из связанных настроек ("+strings.Join(dependencies, ", ")+").")
+		return
+	}
+
+	if _, err = tx.Exec(ctx, `UPDATE custom_signals SET pinned=false, deleted_at=now() WHERE id=$1`, id); err != nil {
+		writeError(w, http.StatusInternalServerError, "Не удалось удалить сигнал")
+		return
+	}
+	if err = tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "Не удалось удалить сигнал")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

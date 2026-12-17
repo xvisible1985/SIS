@@ -268,7 +268,12 @@ const listStrategiesQuery = `
 			JOIN strategy_cycles sc ON sl.cycle_id = sc.id
 			WHERE sc.strategy_id = s.id AND sc.ended_at IS NULL AND sl.status = 'filled'
 			ORDER BY sl.level_idx DESC LIMIT 1
-		), 0)
+		), 0),
+		s.status = 'stopped'
+		  AND EXISTS (SELECT 1 FROM strategy_cycles c WHERE c.strategy_id = s.id AND c.ended_at IS NOT NULL)
+		  AND NOT EXISTS (SELECT 1 FROM strategy_cycles c WHERE c.strategy_id = s.id AND c.ended_at IS NULL)
+		  AND NOT EXISTS (SELECT 1 FROM hedge_sessions hs WHERE hs.ended_at IS NULL
+		                  AND (hs.main_strategy_id = s.id OR hs.hedge_strategy_id = s.id)) AS archive_candidate
 	FROM strategies s
 	LEFT JOIN bots b ON b.id = s.bot_id`
 
@@ -301,58 +306,60 @@ func (s *Server) ListStrategies(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type row struct {
-		ID                     string          `json:"id"`
-		AccountID              string          `json:"account_id"`
-		Symbol                 string          `json:"symbol"`
-		Category               string          `json:"category"`
-		Direction              string          `json:"direction"`
-		Status                 string          `json:"status"`
-		GridLevels             int             `json:"grid_levels"`
-		GridActive             int             `json:"grid_active"`
-		MaxStopActive          int             `json:"max_stop_active"`
-		GridStepPct            float64         `json:"grid_step_pct"`
-		GridSizeUSDT           float64         `json:"grid_size_usdt"`
-		TPMode                 string          `json:"tp_mode"`
-		TPPct                  float64         `json:"tp_pct"`
-		SLType                 string          `json:"sl_type"`
-		SLPct                  float64         `json:"sl_pct"`
-		SignalFilter           bool            `json:"signal_filter"`
-		Leverage               int             `json:"leverage"`
-		MarginType             string          `json:"margin_type"`
-		HedgeMode              bool            `json:"hedge_mode"`
-		StrategyType           string          `json:"strategy_type"`
-		EntryOrderType         string          `json:"entry_order_type"`
-		SignalConfigs          json.RawMessage `json:"signal_configs"`
-		Steps                  json.RawMessage `json:"steps"`
-		TrailingStopEnabled    bool            `json:"trailing_stop_enabled"`
-		TrailingActivationPct  *float64        `json:"trailing_activation_pct"`
-		TrailingCallbackPct    *float64        `json:"trailing_callback_pct"`
-		MatrixLevels           json.RawMessage `json:"matrix_levels,omitempty"`
-		SafeZonePct            float64         `json:"safe_zone_pct"`
-		MatrixEntryLevel       json.RawMessage `json:"matrix_entry_level,omitempty"`
-		ProtectedBuild         bool            `json:"protected_build"`
-		MatrixRebuildOnSL      bool            `json:"matrix_rebuild_on_sl"`
-		MatrixRebuildFromEntry bool            `json:"matrix_rebuild_from_entry"`
-		RelativeSlots          bool            `json:"relative_slots"`
-		SizeAsMain             bool            `json:"size_as_main"`
-		HedgedStrategyID       *string         `json:"hedged_strategy_id"`
-		CreatedAt              time.Time       `json:"created_at"`
-		UpdatedAt              time.Time       `json:"updated_at"`
-		ManualAlert            *string         `json:"manual_alert"`
-		OriginBotID            *string         `json:"origin_bot_id"`
-		VolumeUSDT             float64         `json:"volume_usdt"`
-		ActiveLevels           int             `json:"active_levels"`
-		LastPnl                float64         `json:"last_pnl"`
-		BotID                  *string         `json:"bot_id"`
-		BotName                *string         `json:"bot_name"`
-		BotKind                *string         `json:"bot_kind"`
-		LastFilledPrice        float64         `json:"last_filled_price"`
-		TPSignalName           *string         `json:"tp_signal_name"`
-		TPSignalDir            *string         `json:"tp_signal_dir"`
-		SLSignalName           *string         `json:"sl_signal_name"`
-		SLSignalDir            *string         `json:"sl_signal_dir"`
-		TPSignalConfigs        json.RawMessage `json:"tp_signal_configs,omitempty"`
-		SLSignalConfigs        json.RawMessage `json:"sl_signal_configs,omitempty"`
+		ID                     string             `json:"id"`
+		AccountID              string             `json:"account_id"`
+		Symbol                 string             `json:"symbol"`
+		Category               string             `json:"category"`
+		Direction              string             `json:"direction"`
+		Status                 string             `json:"status"`
+		GridLevels             int                `json:"grid_levels"`
+		GridActive             int                `json:"grid_active"`
+		MaxStopActive          int                `json:"max_stop_active"`
+		GridStepPct            float64            `json:"grid_step_pct"`
+		GridSizeUSDT           float64            `json:"grid_size_usdt"`
+		TPMode                 string             `json:"tp_mode"`
+		TPPct                  float64            `json:"tp_pct"`
+		SLType                 string             `json:"sl_type"`
+		SLPct                  float64            `json:"sl_pct"`
+		SignalFilter           bool               `json:"signal_filter"`
+		Leverage               int                `json:"leverage"`
+		MarginType             string             `json:"margin_type"`
+		HedgeMode              bool               `json:"hedge_mode"`
+		StrategyType           string             `json:"strategy_type"`
+		EntryOrderType         string             `json:"entry_order_type"`
+		SignalConfigs          json.RawMessage    `json:"signal_configs"`
+		Steps                  json.RawMessage    `json:"steps"`
+		TrailingStopEnabled    bool               `json:"trailing_stop_enabled"`
+		TrailingActivationPct  *float64           `json:"trailing_activation_pct"`
+		TrailingCallbackPct    *float64           `json:"trailing_callback_pct"`
+		MatrixLevels           json.RawMessage    `json:"matrix_levels,omitempty"`
+		SafeZonePct            float64            `json:"safe_zone_pct"`
+		MatrixEntryLevel       json.RawMessage    `json:"matrix_entry_level,omitempty"`
+		ProtectedBuild         bool               `json:"protected_build"`
+		MatrixRebuildOnSL      bool               `json:"matrix_rebuild_on_sl"`
+		MatrixRebuildFromEntry bool               `json:"matrix_rebuild_from_entry"`
+		RelativeSlots          bool               `json:"relative_slots"`
+		SizeAsMain             bool               `json:"size_as_main"`
+		HedgedStrategyID       *string            `json:"hedged_strategy_id"`
+		CreatedAt              time.Time          `json:"created_at"`
+		UpdatedAt              time.Time          `json:"updated_at"`
+		ManualAlert            *string            `json:"manual_alert"`
+		OriginBotID            *string            `json:"origin_bot_id"`
+		VolumeUSDT             float64            `json:"volume_usdt"`
+		ActiveLevels           int                `json:"active_levels"`
+		LastPnl                float64            `json:"last_pnl"`
+		BotID                  *string            `json:"bot_id"`
+		BotName                *string            `json:"bot_name"`
+		BotKind                *string            `json:"bot_kind"`
+		LastFilledPrice        float64            `json:"last_filled_price"`
+		ArchiveCandidate       bool               `json:"archive_candidate"`
+		TPSignalName           *string            `json:"tp_signal_name"`
+		TPSignalDir            *string            `json:"tp_signal_dir"`
+		SLSignalName           *string            `json:"sl_signal_name"`
+		SLSignalDir            *string            `json:"sl_signal_dir"`
+		TPSignalConfigs        json.RawMessage    `json:"tp_signal_configs,omitempty"`
+		SLSignalConfigs        json.RawMessage    `json:"sl_signal_configs,omitempty"`
+		Structure              *structurePlanView `json:"structure,omitempty"`
 	}
 
 	var result []row
@@ -375,7 +382,7 @@ func (s *Server) ListStrategies(w http.ResponseWriter, r *http.Request) {
 			&r.CreatedAt, &r.UpdatedAt, &r.ManualAlert,
 			&r.OriginBotID,
 			&r.VolumeUSDT, &r.ActiveLevels, &r.LastPnl,
-			&r.BotID, &r.BotName, &r.BotKind, &r.LastFilledPrice,
+			&r.BotID, &r.BotName, &r.BotKind, &r.LastFilledPrice, &r.ArchiveCandidate,
 		); err == nil {
 			r.SignalConfigs = json.RawMessage(scStr)
 			if stepsStr != nil {
@@ -399,6 +406,36 @@ func (s *Server) ListStrategies(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	rows.Close()
+	structureRows, err := s.listStructureStrategies(r.Context(), userID, asAccountID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	for _, record := range structureRows {
+		fill, volume, filled := record.fill()
+		plan := record.planView()
+		botKind := "signal"
+		createdAt := record.trade.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = record.updatedAt
+		}
+		result = append(result, row{
+			ID: structureStrategyPrefix + record.link, AccountID: record.accountID,
+			Symbol: record.symbol, Category: "linear", Direction: "short", Status: "active",
+			GridLevels: 1, GridActive: 1, GridSizeUSDT: record.notional,
+			TPMode: "total", SLType: "conditional", Leverage: max(record.trade.Leverage, 1),
+			HedgeMode: record.trade.PositionIdx == 2, StrategyType: "structure",
+			EntryOrderType: "market", SignalConfigs: json.RawMessage("[]"),
+			CreatedAt: createdAt, UpdatedAt: record.updatedAt,
+			VolumeUSDT: volume, LastFilledPrice: fill, ActiveLevels: filled,
+			BotID: &record.botID, OriginBotID: &record.botID, BotName: record.botName,
+			BotKind: &botKind, Structure: &plan,
+		})
+	}
+	if len(structureRows) > 0 {
+		sort.SliceStable(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
 	}
 	if result == nil {
 		result = []row{}
@@ -812,6 +849,10 @@ func (s *Server) DeleteStrategy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) GetStrategyEvents(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDFromCtx(r.Context())
 	id := chi.URLParam(r, "id")
+	if strings.HasPrefix(id, structureStrategyPrefix) {
+		s.writeStructureStrategyEvents(w, r, id)
+		return
+	}
 
 	var exists bool
 	if err := s.pool.QueryRow(r.Context(),
@@ -962,6 +1003,18 @@ func (s *Server) GetRecentEvents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) GetStrategyState(w http.ResponseWriter, r *http.Request) {
 	userID := UserIDFromCtx(r.Context())
 	id := chi.URLParam(r, "id")
+	if strings.HasPrefix(id, structureStrategyPrefix) {
+		s.writeStructureStrategyState(w, r, id)
+		return
+	}
+	started := time.Now()
+	databaseElapsed := time.Duration(0)
+	engineElapsed := time.Duration(0)
+	defer func() {
+		if elapsed := time.Since(started); elapsed > 2*time.Second {
+			log.Printf("strategy state slow: strategy=%s duration=%s database=%s engine=%s", id, elapsed.Round(time.Millisecond), databaseElapsed.Round(time.Millisecond), engineElapsed.Round(time.Millisecond))
+		}
+	}()
 
 	// Verify ownership and read strategy_type in one query.
 	var strategyType string
@@ -1111,6 +1164,7 @@ func (s *Server) GetStrategyState(w http.ResponseWriter, r *http.Request) {
 		Low  float64 `json:"low"`
 		High float64 `json:"high"`
 	}
+	databaseElapsed = time.Since(started)
 	var safeZone *safeZoneInfo
 	var relativePreviewAccum, relativePreviewCounter *strategy.MatrixRelativePreview
 	if strategyType == "als" && !cycleEnded {
@@ -1132,6 +1186,10 @@ func (s *Server) GetStrategyState(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	signalState := s.engine.GetSignalState(id)
+	signalValues := s.engine.GetSignalValues(id)
+	haltReason := s.engine.GetTradingHaltReason(id)
+	engineElapsed = time.Since(started) - databaseElapsed
 	writeJSON(w, http.StatusOK, map[string]any{
 		"cycle_num":                cycle.CycleNum,
 		"start_price":              cycle.StartPrice,
@@ -1142,10 +1200,10 @@ func (s *Server) GetStrategyState(w http.ResponseWriter, r *http.Request) {
 		"volume_usdt":              volumeUSDT,
 		"avg_entry":                avgEntry,
 		"safe_zone":                safeZone,
-		"signal_state":             s.engine.GetSignalState(id),
-		"signal_values":            s.engine.GetSignalValues(id),
-		"tp_halted":                s.engine.GetTPHalted(id),
-		"trading_halt_reason":      s.engine.GetTradingHaltReason(id),
+		"signal_state":             signalState,
+		"signal_values":            signalValues,
+		"tp_halted":                haltReason != "",
+		"trading_halt_reason":      haltReason,
 		"relative_preview_accum":   relativePreviewAccum,
 		"relative_preview_counter": relativePreviewCounter,
 	})
@@ -1635,18 +1693,19 @@ func (s *Server) GetHedgeSession(w http.ResponseWriter, r *http.Request) {
 	stratID := chi.URLParam(r, "id")
 
 	type sessionResp struct {
-		ID                 string     `json:"id"`
-		BotID              string     `json:"bot_id"`
-		MainStrategyID     *string    `json:"main_strategy_id"`
-		HedgeStrategyID    string     `json:"hedge_strategy_id"`
-		MainEntryAtStart   *float64   `json:"main_entry_at_start"`
-		HedgeEntryAtStart  *float64   `json:"hedge_entry_at_start"`
-		GapAtStart         *float64   `json:"gap_at_start"`
-		StartedAt          time.Time  `json:"started_at"`
-		EndedAt            *time.Time `json:"ended_at"`
-		CumulativeHedgePnl float64    `json:"cumulative_hedge_pnl"`
-		CloseType          int        `json:"close_type"`      // 0=pnl$, 1=roi%, 2=breakeven
-		CloseThreshold     float64    `json:"close_threshold"` // cfg value for the active close_type
+		ActivationCheck    *hedgeActivationCheck `json:"activation_check,omitempty"`
+		ID                 string                `json:"id"`
+		BotID              string                `json:"bot_id"`
+		MainStrategyID     *string               `json:"main_strategy_id"`
+		HedgeStrategyID    string                `json:"hedge_strategy_id"`
+		MainEntryAtStart   *float64              `json:"main_entry_at_start"`
+		HedgeEntryAtStart  *float64              `json:"hedge_entry_at_start"`
+		GapAtStart         *float64              `json:"gap_at_start"`
+		StartedAt          time.Time             `json:"started_at"`
+		EndedAt            *time.Time            `json:"ended_at"`
+		CumulativeHedgePnl float64               `json:"cumulative_hedge_pnl"`
+		CloseType          int                   `json:"close_type"`      // 0=pnl$, 1=roi%, 2=breakeven
+		CloseThreshold     float64               `json:"close_threshold"` // cfg value for the active close_type
 		// RescueBot stats
 		MainReducedCoin    float64    `json:"main_reduced_coin"`
 		MainReducedUsdt    float64    `json:"main_reduced_usdt"`
@@ -1673,18 +1732,19 @@ func (s *Server) GetHedgeSession(w http.ResponseWriter, r *http.Request) {
 			hs.accumulated_pnl::float8,
 			hs.main_reduced_coin::float8,
 			hs.main_reduced_usdt::float8,
-			hs.last_partial_close_at
+			hs.last_partial_close_at,
+			hs.activation_check
 		FROM hedge_sessions hs
 		WHERE (hs.main_strategy_id = $1 OR hs.hedge_strategy_id = $1)
 		  AND hs.bot_id IN (SELECT id FROM bots WHERE owner_id = $2)
-		ORDER BY hs.started_at DESC
+		ORDER BY COALESCE(hs.main_strategy_id = NULLIF($3, '')::uuid AND hs.hedge_strategy_id = $1, false) DESC, hs.started_at DESC
 		LIMIT 1`,
-		stratID, userID,
+		stratID, userID, r.URL.Query().Get("main_id"),
 	).Scan(
 		&resp.ID, &resp.BotID, &resp.MainStrategyID, &resp.HedgeStrategyID,
 		&resp.MainEntryAtStart, &resp.HedgeEntryAtStart, &resp.GapAtStart,
 		&resp.StartedAt, &resp.EndedAt, &resp.CumulativeHedgePnl,
-		&resp.MainReducedCoin, &resp.MainReducedUsdt, &resp.LastPartialCloseAt,
+		&resp.MainReducedCoin, &resp.MainReducedUsdt, &resp.LastPartialCloseAt, &resp.ActivationCheck,
 	)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "session not found")

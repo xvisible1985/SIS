@@ -1,7 +1,13 @@
+import { PaperStrategyCards } from '../components/PaperStrategyCards'
+import { PaperAccounts, type PaperTerminalBotsData } from '../components/PaperAccounts'
+import { usePaperTerminal } from '../hooks/terminal/usePaperTerminal'
+import { canHideArchivedStrategy } from '../features/strategies/archiveVisibility'
+import type { DebugEvent } from '../hooks/terminal/useDebugEventsWs'
+import { HedgeActivationDetails } from '../features/bots/components/HedgeActivationDetails'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams, Link } from 'react-router-dom'
-import { Chart, type ChartOverlaySettings } from '../components/terminal/Chart'
+import { Chart, selectStructureChartTrades, type ChartOverlaySettings } from '../components/terminal/Chart'
 import { Orderbook } from '../components/terminal/Orderbook'
 import { OrderForm } from '../components/terminal/OrderForm'
 import { PositionsTable } from '../components/terminal/PositionsTable'
@@ -29,7 +35,7 @@ import { StrategyModal } from '../components/strategies/StrategyModal'
 import { useBots } from '../features/bots/api'
 import { useAuth } from '../hooks/useAuth'
 import { useBotSignalCounts } from '../hooks/useBotSignalCounts'
-import { useBotEventsWs, type BotEventCategory } from '../hooks/useBotEventsWs'
+import { useBotEventsWs, type BotEventCategory, type BotEvent } from '../hooks/useBotEventsWs'
 import { BotForm } from '../features/bots/components/BotForm'
 import { HedgeBotForm } from '../features/bots/components/HedgeBotForm'
 import { MatrixBotForm } from '../features/bots/components/MatrixBotForm'
@@ -204,9 +210,10 @@ const LOG_TABS: Array<{ label: string; value: BotEventCategory | null }> = [
   { label: 'Действия',  value: 'user' },
 ]
 
-function BotEventLog({ botId, open }: { botId: string; open: boolean }) {
+function BotEventLog({ botId, open, snapshot }: { botId: string; open: boolean; snapshot?: BotEvent[] }) {
   const [activeTab, setActiveTab] = useState<BotEventCategory | null>(null)
-  const events = useBotEventsWs(open ? botId : null, open, activeTab)
+  const liveEvents = useBotEventsWs(open && !snapshot ? botId : null, open && !snapshot, activeTab)
+  const events = snapshot?.filter(event => !activeTab || event.category === activeTab) ?? liveEvents
 
   return (
     <div className="mt-2">
@@ -260,7 +267,7 @@ function formatVolume(v: string): string {
   return n.toFixed(2)
 }
 
-function BotTerminalCard({ bot, sc, onSymbolChange, onStop, onStart, onEdit, onArchive, onScan, onToggleAuto, hasConflict, wrongAccount }: {
+function BotTerminalCard({ bot, sc, onSymbolChange, onStop, onStart, onEdit, onArchive, onScan, onToggleAuto, hasConflict, wrongAccount, paper }: {
   bot: Bot
   sc: { signalCount: number; totalCount: number } | undefined
   onSymbolChange: (s: string) => void
@@ -272,6 +279,7 @@ function BotTerminalCard({ bot, sc, onSymbolChange, onStop, onStart, onEdit, onA
   onToggleAuto: () => void
   hasConflict?: boolean
   wrongAccount?: boolean
+  paper?: PaperTerminalBotsData
 }) {
   const [logOpen, setLogOpen] = useState(false)
   const running = bot.status === 'active'
@@ -435,7 +443,7 @@ function BotTerminalCard({ bot, sc, onSymbolChange, onStop, onStart, onEdit, onA
               className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-400/[.12] px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-400/[.18]">
               <IcPlay /> Запустить
             </button>
-            <button type="button" onClick={onArchive}
+            <button type="button" onClick={onArchive} disabled={!!paper}
               className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/[.07] bg-white/[.03] px-2.5 py-2 text-xs font-semibold text-slate-500 hover:bg-white/[.07] hover:text-slate-300"
               title="Скрыть из терминала">
               <IcArchive /> В архив
@@ -445,6 +453,7 @@ function BotTerminalCard({ bot, sc, onSymbolChange, onStop, onStart, onEdit, onA
         <button
           type="button"
           onClick={onToggleAuto}
+          disabled={!!paper}
           title={bot.autoMode ? 'Авто-режим включён — нажмите чтобы выключить' : 'Включить авто-режим'}
           className={`flex h-[34px] items-center justify-center gap-1 rounded-md border px-2 text-[10px] font-bold uppercase tracking-wider transition-colors ${
             bot.autoMode
@@ -454,7 +463,7 @@ function BotTerminalCard({ bot, sc, onSymbolChange, onStop, onStart, onEdit, onA
         >
           AUTO
         </button>
-        <button type="button" onClick={onScan}
+        <button type="button" onClick={onScan} disabled={!!paper}
           className="flex h-[34px] w-[34px] items-center justify-center rounded-md border border-[#a78bfa]/25 bg-[#5b3aed]/[.10] text-[#a78bfa] hover:bg-[#5b3aed]/[.20] transition-colors"
           title="Тест бота">
           <IcZap />
@@ -464,14 +473,15 @@ function BotTerminalCard({ bot, sc, onSymbolChange, onStop, onStart, onEdit, onA
           title="Настройки">
           <IcGearSm />
         </button>
-        <button type="button" onClick={() => setLogOpen(v => !v)}
+        <button type="button" onClick={() => { setLogOpen(!logOpen); paper?.setLogOpen(!logOpen) }}
           className={`flex h-[34px] w-[34px] items-center justify-center rounded-md border text-slate-300 transition-colors ${logOpen ? 'border-blue-400/30 bg-blue-400/[.12] text-blue-300' : 'border-white/[.08] bg-white/[.04] hover:bg-white/[.08]'}`}
           title="Лог">
           <IcLogSm />
         </button>
       </div>
 
-      {logOpen && <BotEventLog botId={bot.id} open={logOpen} />}
+      {bot.strategyConfig.bot_kind === 'hedge' && <HedgeActivationDetails botId={bot.id} />}
+      {logOpen && <BotEventLog botId={bot.id} open={logOpen} snapshot={paper?.events} />}
     </div>
   )
 }
@@ -486,15 +496,17 @@ function saveHidden(s: Set<string>) {
   localStorage.setItem(TERMINAL_HIDDEN_KEY, JSON.stringify([...s]))
 }
 
-function TerminalBotsTab({ onSymbolChange, mine, loading, action, onRefresh }: {
+function TerminalBotsTab({ onSymbolChange, mine, loading, action, onRefresh, paper }: {
   onSymbolChange: (sym: string) => void
   mine: Bot[]
   loading: boolean
   action: (a: BotAction) => Promise<Record<string, unknown> | void>
   onRefresh: () => void
+  paper?: PaperTerminalBotsData
 }) {
-  const { selectedAccountId } = useSelectedAccount()
-  const signalCounts = useBotSignalCounts(true)
+  const { selectedAccountId: liveAccountId, selectedPaperId } = useSelectedAccount()
+  const selectedAccountId = paper ? selectedPaperId : liveAccountId
+  const signalCounts = useBotSignalCounts(!paper)
   const [editBotId, setEditBotId] = useState<string | null>(null)
   const [scanBot, setScanBot]     = useState<Bot | null>(null)
   const [hidden, setHidden] = useState<Set<string>>(loadHidden)
@@ -601,6 +613,7 @@ function TerminalBotsTab({ onSymbolChange, mine, loading, action, onRefresh }: {
         </div>
       </div>
 
+      {paper?.status}
       {/* Баннер: есть непривязанные боты */}
       {selectedAccountId && visibleUnassigned.length > 0 && (
         <div className="mx-2 mt-2 flex items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[.08] px-3 py-2">
@@ -635,11 +648,11 @@ function TerminalBotsTab({ onSymbolChange, mine, loading, action, onRefresh }: {
           <BotTerminalCard
             key={bot.id}
             bot={bot}
-            sc={signalCounts.get(bot.id)}
+            sc={paper ? undefined : signalCounts.get(bot.id)} paper={paper}
             onSymbolChange={onSymbolChange}
-            onStop={() => action({ type: 'stop', botId: bot.id })}
-            onStart={() => action({ type: 'start', botId: bot.id })}
-            onEdit={() => setEditBotId(bot.id)}
+            onStop={paper?.onToggle ?? (() => action({ type: 'stop', botId: bot.id }))}
+            onStart={paper?.onToggle ?? (() => action({ type: 'start', botId: bot.id }))}
+            onEdit={paper?.onEdit ?? (() => setEditBotId(bot.id))}
             onArchive={() => archive(bot.id)}
             onScan={() => setScanBot(bot)}
             onToggleAuto={() => action({ type: 'update', botId: bot.id, data: { autoMode: !bot.autoMode } })}
@@ -754,7 +767,32 @@ function countHedgeWatchers(strategy: Strategy, hedgeBots: Bot[]): number {
 // ── Strategies tab ───────────────────────────────────────────────────────────
 type LiveSignal = { signal_state: string; signal_values: Record<string, number> }
 
-function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices, accountId, asAccountId, onStrategySelect, onCycleNumUpdate, onStrategiesChange, onPairTargetUpdate, freeMargin, hedgeBots, isMobile, pairedClose, onOpenDetail, focusId }: { onSymbolChange: (sym: string) => void; orders: ActiveOrder[]; positions: Position[]; tickerPrices?: Map<string, number>; accountId: string | null; asAccountId?: string; onStrategySelect?: (s: Strategy | null) => void; onCycleNumUpdate?: (id: string, cycleNum: number) => void; onStrategiesChange?: (strategies: Strategy[]) => void; onPairTargetUpdate?: (target: number | null) => void; freeMargin?: number | null; hedgeBots: Bot[]; isMobile?: boolean; pairedClose: Map<string, WsMsg & { type: 'paired_close' }>; onOpenDetail?: (s: Strategy) => void; focusId?: string }) {
+function TerminalStrategiesHeader({ count, freeMargin, onCreate, createUnavailable }: { count: number; freeMargin?: number | null; onCreate?: () => void; createUnavailable?: string }) {
+  return (
+    <div className="flex-shrink-0">
+        <div className="px-3 py-2 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-gray-500 dark:text-gray-400">{count} стратегий</span>
+            <Link to="/terminal/archive" className="text-xs text-blue-400 hover:underline">Архив</Link>
+          </div>
+          <button
+            disabled={!onCreate}
+            onClick={onCreate}
+            title={createUnavailable}
+            className="text-xs px-2.5 py-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >+ Новая стратегия</button>
+        </div>
+        <div className="border-t border-gray-200 dark:border-white/[.07] px-3 py-1.5 flex items-center gap-1.5">
+          <span className="text-[11px] text-slate-500 uppercase tracking-[.6px] font-semibold">Свободная маржа</span>
+          <span className={`text-[12px] font-semibold ${freeMargin == null ? 'text-slate-600' : 'text-slate-200'}`}>
+            {freeMargin == null ? '—' : `${freeMargin.toFixed(2)}$`}
+          </span>
+        </div>
+      </div>
+  )
+}
+
+function TerminalStrategiesTab({ onSymbolChange, orders, positions, snapshotAccountId, tickerPrices, structureTrades, accountId, asAccountId, onStrategySelect, onCycleNumUpdate, onStrategiesChange, onPairTargetUpdate, freeMargin, hedgeBots, isMobile, pairedClose, onOpenDetail, focusId }: { onSymbolChange: (sym: string) => void; orders: ActiveOrder[]; positions: Position[]; snapshotAccountId: string | null; tickerPrices?: Map<string, number>; structureTrades: Strategy[]; accountId: string | null; asAccountId?: string; onStrategySelect?: (s: Strategy | null) => void; onCycleNumUpdate?: (id: string, cycleNum: number) => void; onStrategiesChange?: (strategies: Strategy[]) => void; onPairTargetUpdate?: (target: number | null) => void; freeMargin?: number | null; hedgeBots: Bot[]; isMobile?: boolean; pairedClose: Map<string, WsMsg & { type: 'paired_close' }>; onOpenDetail?: (s: Strategy) => void; focusId?: string }) {
   const [strategies, setStrategies] = useState<Strategy[]>([])
   const [accounts, setAccounts] = useState<ExchangeAccount[]>([])
   const [loading, setLoading] = useState(true)
@@ -797,6 +835,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
     }
     // Standalone/detached strategy (no bot, or its bot vanished) — fall back to the
     // generic per-strategy editor, same as before this change.
+    if (s.strategy_type === 'structure') return
     setEditTarget(s)
     setModalOpen(true)
   }
@@ -810,6 +849,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
   const [bindPair, setBindPair] = useState<{ a: Strategy; b: Strategy } | null>(null)
 
   const canBind = (a: Strategy, b: Strategy) =>
+    a.strategy_type !== 'structure' && b.strategy_type !== 'structure' &&
     a.id !== b.id && a.symbol === b.symbol && a.account_id === b.account_id && a.direction !== b.direction
 
   // Ref для быстрого доступа к текущему списку из WS-обработчика (без closure-захвата)
@@ -823,7 +863,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
     setLoading(true)
     try {
       const [strats, accs] = await Promise.all([listStrategies(asAccountId), listAccounts()])
-      setStrategies(strats)
+      setStrategies(strats.filter(s => s.strategy_type !== 'structure'))
       setAccounts(accs)
     } catch {
       setStrategies([])
@@ -846,8 +886,8 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
   const restoredRef = useRef(false)
   useEffect(() => {
     if (restoredRef.current) return
-    if (!loading && selectedId && strategies.length > 0) {
-      const s = strategies.find(st => st.id === selectedId)
+    if (!loading && selectedId) {
+      const s = [...strategies, ...structureTrades].find(st => st.id === selectedId && (!accountId || st.account_id === accountId))
       if (s) {
         restoredRef.current = true
         onSymbolChange(s.symbol)
@@ -855,7 +895,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, selectedId, strategies])
+  }, [loading, selectedId, strategies, structureTrades, accountId])
 
   useEffect(() => {
     let ws: WebSocket | null = null
@@ -871,11 +911,12 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
             const deletedIds = new Set(updates.filter(u => u.status === 'deleted').map(u => u.id))
 
             // Новые стратегии — ID есть в апдейте, но нет в текущем списке
-            const existingIds = new Set(strategiesRef.current.map(s => s.id))
-            const hasNew = updates.some(u => u.status !== 'deleted' && !existingIds.has(u.id))
-            if (hasNew) {
+            const existing = new Map(strategiesRef.current.map(s => [s.id, s.status]))
+            const needsReload = updates.some(u => u.status !== 'deleted' &&
+              (!existing.has(u.id) || (u.status === 'stopped' && existing.get(u.id) !== 'stopped')))
+            if (needsReload) {
               // Тихий рефетч — без setLoading, список придёт с полными полями
-              void listStrategies().then(strats => setStrategies(strats)).catch(() => {})
+              void listStrategies().then(strats => setStrategies(strats.filter(s => s.strategy_type !== 'structure'))).catch(() => {})
             }
 
             setStrategies(prev => {
@@ -916,6 +957,8 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
   }, [])
 
   function handleSelect(s: Strategy, e?: React.MouseEvent) {
+    const isStructure = s.strategy_type === 'structure'
+    if (isStructure && (e?.ctrlKey || e?.metaKey || e?.shiftKey)) return
     if (e?.ctrlKey || e?.metaKey) {
       // Ctrl/Cmd+click: toggle this card
       setLastSelectedId(s.id)
@@ -947,7 +990,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
     }
     // Normal click: clear multi-selection, single-select
     setSelectedIds(new Set())
-    setLastSelectedId(s.id)
+    setLastSelectedId(isStructure ? null : s.id)
     setSelectedId(s.id)
     localStorage.setItem('t_sel', s.id)
     onSymbolChange(s.symbol)
@@ -968,7 +1011,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
     [accounts]
   )
 
-  const visibleStrategies = strategies.filter(s => {
+  const visibleStrategies = [...strategies, ...structureTrades].filter(s => {
     if (!activeAccountIds.has(s.account_id)) return false
     if (accountId) return s.account_id === accountId
     return true
@@ -990,6 +1033,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
   const hedgeInfoMap = useMemo(() => {
     const map = new Map<string, { hasActiveHedge: boolean; isHedgeItself: boolean }>()
     for (const s of visibleStrategies) {
+      if (s.strategy_type === 'structure') continue
       const isHedgeItself = !!s.bot_id && hedgeBotIds.has(s.bot_id)
       let hasActiveHedge = false
       if (!isHedgeItself) {
@@ -1019,10 +1063,14 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
 
     for (const s of sorted) {
       if (usedIds.has(s.id)) continue
+      if (s.strategy_type === 'structure') {
+        items.push({ type: 'single', strategy: s })
+        continue
+      }
 
       // Method 1: direct link via hedged_strategy_id (most reliable — set by backend)
       if (s.hedged_strategy_id) {
-        const partner = sorted.find(h => !usedIds.has(h.id) && h.id === s.hedged_strategy_id)
+        const partner = sorted.find(h => h.strategy_type !== 'structure' && !usedIds.has(h.id) && h.id === s.hedged_strategy_id)
         if (partner) {
           usedIds.add(s.id)
           usedIds.add(partner.id)
@@ -1059,7 +1107,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
       // Method 3: matrix bot pairs — group by bot_id + symbol (long + short)
       if (s.bot_id && matrixBotIds.has(s.bot_id)) {
         const partner = sorted.find(h =>
-          !usedIds.has(h.id) &&
+          h.strategy_type !== 'structure' && !usedIds.has(h.id) &&
           h.bot_id === s.bot_id &&
           h.symbol === s.symbol &&
           h.account_id === s.account_id &&
@@ -1091,16 +1139,17 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
         hedgeCoveredCombos.add(`${item.hedge.symbol}:${item.hedge.account_id}:${item.hedge.direction}`)
       }
     }
+    const isArchived = (s: Strategy) => canHideArchivedStrategy(s, snapshotAccountId, positions, orders)
     return items.filter(item => {
-      if (item.type !== 'single') return true
+      if (item.type === 'pair') return !isArchived(item.main) || !isArchived(item.hedge)
       const s = item.strategy
-      if (s.status !== 'stopped') return true
-      return !hedgeCoveredCombos.has(`${s.symbol}:${s.account_id}:${s.direction}`)
+      if (s.strategy_type === 'structure' || s.status !== 'stopped') return true
+      return !isArchived(s) && !hedgeCoveredCombos.has(`${s.symbol}:${s.account_id}:${s.direction}`)
     })
-  }, [visibleStrategies, hedgeInfoMap])
+  }, [visibleStrategies, hedgeInfoMap, matrixBotIds, snapshotAccountId, positions, orders])
 
   const allSingleIds = useMemo(
-    () => renderItems.filter(i => i.type === 'single').map(i => (i as { type: 'single'; strategy: Strategy }).strategy.id),
+    () => renderItems.flatMap(item => item.type === 'single' && item.strategy.strategy_type !== 'structure' ? [item.strategy.id] : []),
     [renderItems],
   )
   const allSelected = allSingleIds.length > 0 && allSingleIds.every(id => selectedIds.has(id))
@@ -1112,20 +1161,20 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
 
   async function handleBulkStatus(status: 'active' | 'finishing' | 'stopped') {
     if (selectedIds.size === 0) return
-    await Promise.allSettled([...selectedIds].map(id => setStrategyStatus(id, status)))
+    await Promise.allSettled(allSingleIds.filter(id => selectedIds.has(id)).map(id => setStrategyStatus(id, status)))
     load()
   }
 
   async function handleBulkDelete(ids: Set<string>) {
     if (ids.size === 0) return
-    await Promise.allSettled([...ids].map(id => deleteStrategy(id)))
+    await Promise.allSettled(allSingleIds.filter(id => ids.has(id)).map(id => deleteStrategy(id)))
     setSelectedIds(new Set())
     load()
   }
 
   async function handleBulkClose(ids: Set<string>) {
     if (ids.size === 0) return
-    const toClose = strategies.filter(s => ids.has(s.id))
+    const toClose = strategies.filter(s => ids.has(s.id) && allSingleIds.includes(s.id))
     await Promise.allSettled(toClose.map(s => {
       const pos = positions.find(p =>
         p.symbol === s.symbol &&
@@ -1156,23 +1205,9 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
 
   return (
     <div className="flex flex-col h-full">
-      {!focusId && <div className="flex-shrink-0">
-        <div className="px-3 py-2 flex items-center justify-between">
-          <span className="text-xs text-gray-500 dark:text-gray-400">{visibleStrategies.length} стратегий</span>
-          <button
-            disabled={!accountId}
-            onClick={() => { setEditTarget(undefined); setModalOpen(true) }}
-            title={!accountId ? 'Выберите активный аккаунт' : undefined}
-            className="text-xs px-2.5 py-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          >+ Новая стратегия</button>
-        </div>
-        <div className="border-t border-gray-200 dark:border-white/[.07] px-3 py-1.5 flex items-center gap-1.5">
-          <span className="text-[11px] text-slate-500 uppercase tracking-[.6px] font-semibold">Свободная маржа</span>
-          <span className={`text-[12px] font-semibold ${freeMargin == null ? 'text-slate-600' : 'text-slate-200'}`}>
-            {freeMargin == null ? '—' : `${freeMargin.toFixed(2)}$`}
-          </span>
-        </div>
-      </div>}
+      {!focusId && <TerminalStrategiesHeader count={shownItems.length} freeMargin={freeMargin}
+        onCreate={accountId ? () => { setEditTarget(undefined); setModalOpen(true) } : undefined}
+        createUnavailable={!accountId ? 'Выберите активный аккаунт' : undefined} />}
       <div className={`${focusId ? '' : 'flex-1 overflow-y-auto '}p-2 strategies-scroll ${isMobile ? 'space-y-3' : 'space-y-1.5'}`}>
         {loading && shownItems.length === 0 && <div className="p-8 text-center text-sm text-gray-400">Загрузка…</div>}
         {!loading && shownItems.length === 0 && (
@@ -1181,7 +1216,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
         {shownItems.map(item => {
           if (item.type === 'pair') {
             return (
-              <div key={`pair-${item.main.id}`} style={isMobile ? { zoom: '0.82' } : undefined} className={isMobile ? '' : 'origin-top-left scale-[0.96]'}>
+              <div key={`pair-${item.main.id}`} style={{ zoom: isMobile ? '0.82' : '0.96' }}>
                 <HedgePairCard
                   main={item.main}
                   hedge={item.hedge}
@@ -1210,11 +1245,12 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
             )
           }
           const s = item.strategy
+          const isStructure = s.strategy_type === 'structure'
           return (
             <div
               key={s.id}
-              draggable
-              onDragStart={() => setDragStrat(s)}
+              draggable={!isStructure}
+              onDragStart={() => { if (!isStructure) setDragStrat(s) }}
               onDragEnd={() => setDragStrat(null)}
               onDragOver={e => { if (dragStrat && canBind(dragStrat, s)) e.preventDefault() }}
               onDrop={e => {
@@ -1222,28 +1258,27 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
                 if (dragStrat && canBind(dragStrat, s)) setBindPair({ a: dragStrat, b: s })
                 setDragStrat(null)
               }}
-              style={isMobile ? { zoom: '0.82' } : undefined}
-              className={`${isMobile ? '' : 'origin-top-left scale-[0.96]'} ${dragStrat && dragStrat.id !== s.id && canBind(dragStrat, s) ? 'ring-2 ring-emerald-400/60 rounded-lg' : ''}`}
+              style={{ zoom: isMobile ? '0.82' : '0.96' }}
+              className={`${dragStrat && dragStrat.id !== s.id && canBind(dragStrat, s) ? 'ring-2 ring-emerald-400/60 rounded-lg' : ''}`}
             >
-              <StrategyCard
-                strategy={s}
+              <StrategyCard avatar={hedgeBots.find(bot => bot.id === s.bot_id)?.avatarUrl} strategy={s}
                 accounts={accounts}
                 orders={orders}
                 positions={positions}
                 tickerPrices={tickerPrices}
                 onEdit={handleEditStrategy}
                 onChanged={load}
-                selected={selectedIds.size > 0 ? selectedIds.has(s.id) : s.id === selectedId}
+                selected={!isStructure && selectedIds.size > 0 ? selectedIds.has(s.id) : s.id === selectedId}
                 onSelect={handleSelect}
                 onOpenDetail={focusId ? undefined : onOpenDetail}
-                bulkMode={selectedIds.size > 0}
+                bulkMode={!isStructure && selectedIds.size > 0}
                 selectedCount={selectedIds.size}
                 onBulkStatus={handleBulkStatus}
                 onBulkDelete={() => setBulkAction({ type: 'delete', ids: new Set(selectedIds) })}
                 onBulkClose={() => setBulkAction({ type: 'close', ids: new Set(selectedIds) })}
                 isOpen={s.id === expandedId}
                 liveSignal={signalStates[s.id]}
-                hedgeWatcherCount={countHedgeWatchers(s, hedgeBots)}
+                hedgeWatcherCount={isStructure ? 0 : countHedgeWatchers(s, hedgeBots)}
                 hasActiveHedge={hedgeInfoMap.get(s.id)?.hasActiveHedge}
                 isHedgeItself={hedgeInfoMap.get(s.id)?.isHedgeItself}
                 onToggleOpen={() => {
@@ -1254,6 +1289,7 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
                     setSelectedId(s.id)
                     localStorage.setItem('t_sel', s.id)
                     onSymbolChange(s.symbol)
+                    if (isStructure) onStrategySelect?.(s)
                   }
                 }}
               />
@@ -1389,13 +1425,17 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
 
 // ── Main page ────────────────────────────────────────────────────────────────
 export function TerminalPage() {
-  const { selectedAccountId } = useSelectedAccount()
+  const { selectedAccountId, selectedPaperId } = useSelectedAccount()
+  return <TerminalView key={selectedPaperId ? 'paper:' + selectedPaperId : 'live'}
+    paperId={selectedPaperId || ''} liveId={selectedAccountId} />
+}
 
-  const accountId = selectedAccountId || null
+function TerminalView({ paperId, liveId }: { paperId: string; liveId: string }) {
+  const accountId = paperId || liveId || null
   const [searchParams, setSearchParams] = useSearchParams()
 
   // Bots state lifted here so it can feed both the bots tab and the hedge overlay.
-  const { mine: myBots, loading: botsLoading, action: botAction, refresh: refreshBots } = useBots()
+  const { mine: myBots, loading: botsLoading, action: botAction, refresh: refreshBots } = useBots(!paperId)
 
   // Strategies state lifted here so it can feed the hedge overlay and the positions table
   // regardless of which tab is active. Polled every 15s so a bot-created strategy (no
@@ -1403,11 +1443,18 @@ export function TerminalPage() {
   // bounded time — found live (2026-07-20): a bot-opened position stayed labeled "(удал.)"
   // (falling back to position_source_log) indefinitely because PositionsTable used to fetch
   // its own strategies list exactly once, on mount, with nothing to ever refresh it.
-  const [strategies, setStrategies] = useState<Strategy[]>([])
+  const [standardStrategies, setStrategies] = useState<Strategy[]>([])
+  const [structureTrades, setStructureTrades] = useState<Strategy[]>([])
+  const strategies = useMemo(() => [...standardStrategies, ...structureTrades], [standardStrategies, structureTrades])
   useEffect(() => {
     let cancelled = false
+    if (paperId) return
     const fetchStrategies = () =>
-      listStrategies().then(s => { if (!cancelled) setStrategies(s) }).catch(() => {})
+      listStrategies().then(rows => {
+        if (cancelled) return
+        setStrategies(rows.filter(row => row.strategy_type !== 'structure'))
+        setStructureTrades(rows.filter(row => row.strategy_type === 'structure'))
+      }).catch(() => {})
     fetchStrategies()
     const t = setInterval(fetchStrategies, 15_000)
     // Also refetch immediately after a manual strategy creation (PositionsTable dispatches
@@ -1423,21 +1470,24 @@ export function TerminalPage() {
   // pattern (both already fixed). This page's own top-level coin picker (below) was
   // missed in that pass — it's the main terminal symbol selector, so it needs the same
   // exchange-aware ticker list as the sub-forms it feeds symbol into.
-  const [accountExchange, setAccountExchange] = useState('bybit')
+  const [resolvedExchange, setAccountExchange] = useState<{ accountId: string | null; exchange: 'bybit' | 'binance' }>()
+  const liveExchange = resolvedExchange?.accountId === accountId ? resolvedExchange.exchange : 'bybit'
+  const chartExchange = paperId ? null : !accountId ? 'bybit' : resolvedExchange?.accountId === accountId ? resolvedExchange.exchange : null
   useEffect(() => {
+    if (paperId) return
     let cancelled = false
     listAccounts()
       .then(accs => {
         if (cancelled) return
         const acc = accs.find(a => a.id === accountId)
-        setAccountExchange(acc?.exchange || 'bybit')
+        if (acc || !accountId) setAccountExchange({ accountId, exchange: acc?.exchange === 'binance' ? 'binance' : 'bybit' })
       })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [accountId])
+  }, [accountId, paperId])
   const [tf, setTf] = useState(() => searchParams.get('tf') ?? _cachedTf)
   const [bottomTab, setBottomTab] = useState<BottomTab>(() => (localStorage.getItem('t_bottom') as BottomTab) ?? 'positions')
-  const [rightTab, setRightTab] = useState<RightTab>(() => (localStorage.getItem('t_right') as RightTab) ?? 'manual')
+  const [rightTab, setRightTab] = useState<RightTab>(() => searchParams.get('tab') === 'strategies' ? 'strategies' : (localStorage.getItem('t_right') as RightTab) ?? 'manual')
   const [mobileTab, setMobileTab] = useState<MobileTab>('strategies')
   const [chartVisible, setChartVisible] = useState(true)
 
@@ -1482,13 +1532,15 @@ export function TerminalPage() {
   const [relativePreviewCounter, setRelativePreviewCounter] = useState<MatrixRelativePreview | null>(null)
 
   useEffect(() => {
-    if (!selectedStrategy?.id) {
+    if (paperId || !selectedStrategy?.id || selectedStrategy.account_id !== accountId || selectedStrategy.strategy_type === 'structure') {
       setStrategyLevels([]); setStrategySafeZone(null)
       setRelativePreviewAccum(null); setRelativePreviewCounter(null)
       return
     }
     const id = selectedStrategy.id
+    let cancelled = false
     const fetch = () => getStrategyState(id).then(s => {
+      if (cancelled) return
       setStrategyLevels(s.levels ?? [])
       setStrategySafeZone(s.safe_zone ?? null)
       setRelativePreviewAccum(s.relative_preview_accum ?? null)
@@ -1497,13 +1549,15 @@ export function TerminalPage() {
     }).catch(() => {})
     fetch()
     const t = setInterval(fetch, 3000)
-    return () => clearInterval(t)
-  }, [selectedStrategy?.id])
-  const stratMatchesSymbol = selectedStrategy?.symbol === symbol
-  const currentCycleNum = stratMatchesSymbol ? (strategyCycleNums[selectedStrategy!.id] ?? null) : null
-  const stratIdShort = stratMatchesSymbol ? selectedStrategy!.id.slice(0, 8) : null
+    return () => { cancelled = true; clearInterval(t) }
+  }, [selectedStrategy?.id, selectedStrategy?.account_id, selectedStrategy?.strategy_type, accountId, paperId])
+  const stratMatchesSymbol = selectedStrategy?.symbol === symbol && selectedStrategy.account_id === accountId
+  const chartStructureTrades = useMemo(() => selectStructureChartTrades(structureTrades, accountId, symbol, selectedStrategy), [structureTrades, accountId, symbol, selectedStrategy])
+  const cycleMatchesSymbol = stratMatchesSymbol && selectedStrategy?.strategy_type !== 'structure'
+  const currentCycleNum = cycleMatchesSymbol ? (strategyCycleNums[selectedStrategy!.id] ?? null) : null
+  const stratIdShort = cycleMatchesSymbol ? selectedStrategy!.id.slice(0, 8) : null
 
-  const detailStrategy = detailId ? (strategies.find(x => x.id === detailId) ?? null) : null
+  const detailStrategy = detailId ? (strategies.find(x => x.id === detailId && x.account_id === accountId) ?? null) : null
   useEffect(() => {
     if (!detailStrategy) return
     setSelectedStrategy(detailStrategy)
@@ -1582,11 +1636,42 @@ export function TerminalPage() {
     }, { replace: true })
   }, [tf, setSearchParams])
 
-  const { positions, orders, executions, log, status, accountName, loading, reconnect, removeOrder, freeMargin, pairedClose } = usePositionsWs(accountId)
+  const live = usePositionsWs(paperId ? null : accountId)
+  const paper = usePaperTerminal(paperId, symbol, tf, eventsLogOpen || bottomTab === 'debug' || bottomTab === 'log',
+    rightTab === 'manual' || mobileTab === 'trade')
+  const paperOrderTransport = paperId ? paper : undefined
+  const accountExchange = paperId ? paper.exchange : liveExchange
+  const { positions, orders, executions, log, loading } = paperId ? paper : live
+  const { pairedClose } = live
+  const accountName = paperId ? '' : live.accountName
+  const freeMargin = paperId ? null : live.freeMargin
+  const status = paperId ? (paper.error ? 'error' : paper.loading ? 'connecting' : 'connected') : live.status
+  const reconnect = paperId ? () => void paper.refresh() : live.reconnect
+  const removeOrder = paperId ? undefined : live.removeOrder
+  const sourceFor = (position: Position) => paper.positions.find(candidate => candidate === position)?.source
+  const positionActions = paperId ? { positionSource: sourceFor, onClosePosition: paper.closePosition } : {}
+  const debugEvents: DebugEvent[] | undefined = paperId ? paper.events.map(event => ({
+    source: 'bot', source_id: paperId, bot_name: 'AI-Bot', symbol: event.symbol ?? '',
+    category: event.category ?? '', direction: '', message: event.message, level: 'info', created_at: event.created_at,
+  })) : undefined
+  const renderPaperStrategies = (mobile = false) => (
+    <div className="flex h-full flex-col">
+      <TerminalStrategiesHeader count={paper.positions.filter(position => position.source === 'AI-Bot').length}
+        createUnavailable="Добавьте AI-Bot на вкладке «Боты»" />
+      <PaperStrategyCards accountId={paperId} positions={paper.positions} isMobile={mobile} loading={paper.loading}
+        selectedSymbol={symbol} hasMarkPrice={paper.markPrice != null} onSelect={setSymbol} />
+    </div>
+  )
+  const renderBots = () => paperId
+    ? <PaperAccounts botAccountId={paperId} renderTerminal={data => (
+      <TerminalBotsTab onSymbolChange={setSymbol} mine={data.bots} loading={data.loading} paper={data}
+        action={botAction} onRefresh={refreshBots} />
+    )} />
+    : <TerminalBotsTab onSymbolChange={setSymbol} mine={myBots} loading={botsLoading} action={botAction} onRefresh={refreshBots} />
 
   const [historicalExecs, setHistoricalExecs] = useState<ChartExecution[]>([])
   useEffect(() => {
-    if (!accountId) return
+    if (!accountId || paperId) return
     listExecutions({ account_id: accountId, symbol, type: 'Trade', limit: 200 })
       .then(res => setHistoricalExecs(
         res.executions
@@ -1616,11 +1701,14 @@ export function TerminalPage() {
     return [...filteredHistorical, ...executions]
   }, [historicalExecs, executions, stratIdShort])
 
-  const { candles, candleSymbol, lastPrice, priceChange, turnover24h, loadMore } = useCandles(symbol, tf)
-  const { bids, asks, spread } = useOrderbook(symbol)
+  const liveChart = useCandles(symbol, tf, chartExchange)
+  const { candles, candleSymbol, lastPrice, priceChange, turnover24h, loadMore } = paperId ? paper.chart : liveChart
+  const orderPrice = paperId ? (paper.markPrice == null ? null : String(paper.markPrice)) : lastPrice
+  const { bids, asks, spread } = useOrderbook(symbol, !paperId || paper.data?.exchange === 'bybit')
 
   const positionSymbols = useMemo(() => [...new Set(positions.map(p => p.symbol))], [positions])
-  const tickerPrices = useTickerPrices(positionSymbols)
+  const livePrices = useTickerPrices(paperId ? [] : positionSymbols)
+  const tickerPrices = paperId ? undefined : livePrices
 
   // Positions belonging to this strategy: its own direction, plus the paired leg for hedge pairs.
   const detailLegs = detailStrategy
@@ -1687,6 +1775,20 @@ export function TerminalPage() {
   const dividerH = (
     <div
       onMouseDown={e => startDrag(e, 'row')}
+      role="separator"
+      aria-label="Высота графика"
+      aria-orientation="horizontal"
+      aria-valuemin={25}
+      aria-valuemax={85}
+      aria-valuenow={rowSplit}
+      tabIndex={0}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+        event.preventDefault()
+        const next = Math.min(85, Math.max(25, rowSplit + (event.key === 'ArrowDown' ? 2 : -2)))
+        setRowSplit(next)
+        localStorage.setItem('t_row', String(next))
+      }}
       className="flex-shrink-0 flex items-center justify-center group"
       style={{ height: 8, cursor: 'row-resize' }}
     >
@@ -1750,7 +1852,7 @@ export function TerminalPage() {
 
   const chartNode = (
     <>
-      <Chart candles={candles} candleSymbol={candleSymbol} positions={positions} orders={orders} executions={allExecutions} symbol={symbol} lastPrice={lastPrice} onLoadMore={loadMore} overlaySettings={chartSettings} strategyDir={stratMatchesSymbol ? selectedStrategy?.direction as 'long' | 'short' | null ?? null : null} stratIdShort={stratIdShort} currentCycleNum={currentCycleNum} strategyLevels={stratMatchesSymbol ? strategyLevels : []} relativeSlots={stratMatchesSymbol ? (selectedStrategy?.relative_slots ?? false) : false} relativePreviewAccum={stratMatchesSymbol ? relativePreviewAccum : null} relativePreviewCounter={stratMatchesSymbol ? relativePreviewCounter : null} tickerPrices={tickerPrices} safeZone={stratMatchesSymbol ? strategySafeZone : null} hedgePairTarget={hedgePairTarget} />
+      <Chart candles={candles} candleSymbol={candleSymbol} positions={positions} orders={orders} executions={allExecutions} symbol={symbol} lastPrice={lastPrice} onLoadMore={loadMore} overlaySettings={chartSettings} strategyDir={stratMatchesSymbol ? selectedStrategy?.direction as 'long' | 'short' | null ?? null : null} stratIdShort={stratIdShort} currentCycleNum={currentCycleNum} strategyLevels={cycleMatchesSymbol ? strategyLevels : []} relativeSlots={cycleMatchesSymbol ? (selectedStrategy?.relative_slots ?? false) : false} relativePreviewAccum={cycleMatchesSymbol ? relativePreviewAccum : null} relativePreviewCounter={cycleMatchesSymbol ? relativePreviewCounter : null} tickerPrices={tickerPrices} safeZone={cycleMatchesSymbol ? strategySafeZone : null} hedgePairTarget={hedgePairTarget} structureTrades={chartStructureTrades} />
     </>
   )
 
@@ -1771,7 +1873,7 @@ export function TerminalPage() {
         style={{ display: 'flex', flex: 1, minHeight: 0, padding: 10 }}
       >
       {/* ── Mobile layout ───────────────────────────────────────── */}
-      {detailId ? (
+      {detailId && !paperId ? (
       <div className="flex md:hidden flex-col w-full h-full gap-2 overflow-y-auto pb-20">
         <div className="flex items-center gap-2 flex-shrink-0">
           <button
@@ -1788,7 +1890,7 @@ export function TerminalPage() {
         ) : (
           <>
             <div className="bg-white dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700/50 rounded-xl flex-shrink-0">
-              <TerminalStrategiesTab focusId={detailStrategy.id} onSymbolChange={setSymbol} orders={orders} positions={positions} tickerPrices={tickerPrices} accountId={accountId} asAccountId={undefined} onStrategySelect={setSelectedStrategy} onCycleNumUpdate={(id, num) => setStrategyCycleNums(prev => ({ ...prev, [id]: num }))} onPairTargetUpdate={setHedgePairTarget} freeMargin={freeMargin} hedgeBots={myBots} isMobile pairedClose={pairedClose} />
+              <TerminalStrategiesTab structureTrades={structureTrades} focusId={detailStrategy.id} onSymbolChange={setSymbol} orders={orders} positions={positions} snapshotAccountId={live.snapshotAccountId} tickerPrices={tickerPrices} accountId={accountId} asAccountId={undefined} onStrategySelect={setSelectedStrategy} onCycleNumUpdate={(id, num) => setStrategyCycleNums(prev => ({ ...prev, [id]: num }))} onPairTargetUpdate={setHedgePairTarget} freeMargin={freeMargin} hedgeBots={myBots} isMobile pairedClose={pairedClose} />
             </div>
             <div
               className="bg-white dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700/50 rounded-xl flex flex-col overflow-hidden flex-shrink-0"
@@ -1799,12 +1901,12 @@ export function TerminalPage() {
                 {chartNode}
               </div>
             </div>
-            <div className="bg-white dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700/50 rounded-xl overflow-hidden flex-shrink-0">
+            {detailStrategy.strategy_type !== 'structure' && <div className="bg-white dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700/50 rounded-xl overflow-hidden flex-shrink-0">
               <div className="px-3 py-2 text-xs font-semibold text-slate-400 border-b border-white/[.06]">Позиции стратегии</div>
               <div>
                 <PositionsTable compact accountId={accountId ?? ''} positions={detailPositions} onSelect={setSymbol} loading={loading} tickerPrices={tickerPrices} strategies={strategies} />
               </div>
-            </div>
+            </div>}
           </>
         )}
       </div>
@@ -1844,23 +1946,23 @@ export function TerminalPage() {
             </div>
           </div>
           <div className="flex-1 overflow-auto">
-            {mobileTab === 'positions' && <PositionsTable accountId={accountId ?? ''} positions={positions} onSelect={setSymbol} loading={loading} tickerPrices={tickerPrices} strategies={strategies} />}
-            {mobileTab === 'orders' && <OrdersTable accountId={accountId ?? ''} orders={orders} loading={loading} onSelect={setSymbol} onRemoveOrder={removeOrder} strategyLevels={strategyLevels} />}
-            {mobileTab === 'strategies' && <TerminalStrategiesTab onSymbolChange={setSymbol} orders={orders} positions={positions} tickerPrices={tickerPrices} accountId={accountId} asAccountId={undefined} onStrategySelect={setSelectedStrategy} onCycleNumUpdate={(id, num) => setStrategyCycleNums(prev => ({ ...prev, [id]: num }))} onStrategiesChange={setStrategies} onPairTargetUpdate={setHedgePairTarget} freeMargin={freeMargin} hedgeBots={myBots} isMobile pairedClose={pairedClose} onOpenDetail={openStrategyDetail} />}
-            {mobileTab === 'bots' && <TerminalBotsTab onSymbolChange={setSymbol} mine={myBots} loading={botsLoading} action={botAction} onRefresh={refreshBots} />}
+            {mobileTab === 'positions' && <PositionsTable {...positionActions} accountId={accountId ?? ''} positions={positions} onSelect={setSymbol} loading={loading} tickerPrices={tickerPrices} strategies={strategies} />}
+            {mobileTab === 'orders' && <OrdersTable onCancelOrder={paperId ? async order => { await paper.cancel({ order_id: order.orderId }) } : undefined} accountId={accountId ?? ''} orders={orders} loading={loading} onSelect={setSymbol} onRemoveOrder={removeOrder} strategyLevels={strategyLevels} />}
+            {mobileTab === 'strategies' && (paperId ? renderPaperStrategies(true) : <TerminalStrategiesTab structureTrades={structureTrades} onSymbolChange={setSymbol} orders={orders} positions={positions} snapshotAccountId={live.snapshotAccountId} tickerPrices={tickerPrices} accountId={accountId} asAccountId={undefined} onStrategySelect={setSelectedStrategy} onCycleNumUpdate={(id, num) => setStrategyCycleNums(prev => ({ ...prev, [id]: num }))} onStrategiesChange={setStrategies} onPairTargetUpdate={setHedgePairTarget} freeMargin={freeMargin} hedgeBots={myBots} isMobile pairedClose={pairedClose} onOpenDetail={openStrategyDetail} />)}
+            {mobileTab === 'bots' && renderBots()}
             {mobileTab === 'trade' && (
               <div className="flex flex-col gap-2 p-2 overflow-y-auto">
                 {accountId ? (
-                  <OrderForm accountId={accountId} symbol={symbol} onSymbolChange={setSymbol} lastPrice={lastPrice} orders={orders} hedgeMode={hedgeMode} />
+                  <OrderForm paper={paperOrderTransport} accountId={accountId} symbol={symbol} onSymbolChange={setSymbol} lastPrice={orderPrice} orders={orders} hedgeMode={hedgeMode} />
                 ) : (
                   <div className="flex flex-col items-center justify-center p-6 text-center text-gray-500 dark:text-gray-400 gap-3">
                     <span className="text-3xl opacity-30">🔑</span>
                     <p className="text-sm">Нет аккаунта Bybit. Добавьте API-ключи в настройках.</p>
                   </div>
                 )}
-                <GridForm accountId={accountId ?? ''} symbol={symbol} onSymbolChange={setSymbol} hedgeMode={hedgeMode} lastPrice={lastPrice} />
+                <GridForm transport={paperOrderTransport} accountId={accountId ?? ''} symbol={symbol} onSymbolChange={setSymbol} hedgeMode={hedgeMode} lastPrice={orderPrice} />
                 <div style={{ height: 240 }} className="flex-shrink-0">
-                  <Orderbook bids={bids} asks={asks} spread={spread} symbol={symbol} />
+                  <Orderbook bids={bids} asks={asks} spread={spread} symbol={symbol} unavailable={!!paperId && paper.exchange === 'binance'} />
                 </div>
               </div>
             )}
@@ -1908,7 +2010,7 @@ export function TerminalPage() {
             </div>
           </div>
           <div className="flex-1 min-h-0 relative">
-            <Chart candles={candles} candleSymbol={candleSymbol} positions={positions} orders={orders} executions={allExecutions} symbol={symbol} lastPrice={lastPrice} onLoadMore={loadMore} overlaySettings={chartSettings} strategyDir={stratMatchesSymbol ? selectedStrategy?.direction as 'long' | 'short' | null ?? null : null} stratIdShort={stratIdShort} currentCycleNum={currentCycleNum} strategyLevels={stratMatchesSymbol ? strategyLevels : []} relativeSlots={stratMatchesSymbol ? (selectedStrategy?.relative_slots ?? false) : false} relativePreviewAccum={stratMatchesSymbol ? relativePreviewAccum : null} relativePreviewCounter={stratMatchesSymbol ? relativePreviewCounter : null} tickerPrices={tickerPrices} safeZone={stratMatchesSymbol ? strategySafeZone : null} hedgePairTarget={hedgePairTarget} />
+            <Chart candles={candles} candleSymbol={candleSymbol} positions={positions} orders={orders} executions={allExecutions} symbol={symbol} lastPrice={lastPrice} onLoadMore={loadMore} overlaySettings={chartSettings} strategyDir={stratMatchesSymbol ? selectedStrategy?.direction as 'long' | 'short' | null ?? null : null} stratIdShort={stratIdShort} currentCycleNum={currentCycleNum} strategyLevels={cycleMatchesSymbol ? strategyLevels : []} relativeSlots={cycleMatchesSymbol ? (selectedStrategy?.relative_slots ?? false) : false} relativePreviewAccum={cycleMatchesSymbol ? relativePreviewAccum : null} relativePreviewCounter={cycleMatchesSymbol ? relativePreviewCounter : null} tickerPrices={tickerPrices} safeZone={cycleMatchesSymbol ? strategySafeZone : null} hedgePairTarget={hedgePairTarget} structureTrades={chartStructureTrades} />
           </div>
         </div>
 
@@ -1952,13 +2054,13 @@ export function TerminalPage() {
             </div>
           </div>
           <div className="flex-1 overflow-auto">
-            {bottomTab === 'positions' && <PositionsTable accountId={accountId ?? ''} positions={positions} onSelect={setSymbol} loading={loading} tickerPrices={tickerPrices} strategies={strategies} />}
-            {bottomTab === 'orders' && <OrdersTable accountId={accountId ?? ''} orders={orders} loading={loading} onSelect={setSymbol} onRemoveOrder={removeOrder} strategyLevels={strategyLevels} />}
-            {bottomTab === 'history' && <HistoryTable accountId={accountId ?? undefined} symbol={symbol} />}
-            {bottomTab === 'executions' && <ExecutionsTable accountId={accountId ?? undefined} />}
+            {bottomTab === 'positions' && <PositionsTable {...positionActions} accountId={accountId ?? ''} positions={positions} onSelect={setSymbol} loading={loading} tickerPrices={tickerPrices} strategies={strategies} />}
+            {bottomTab === 'orders' && <OrdersTable onCancelOrder={paperId ? async order => { await paper.cancel({ order_id: order.orderId }) } : undefined} accountId={accountId ?? ''} orders={orders} loading={loading} onSelect={setSymbol} onRemoveOrder={removeOrder} strategyLevels={strategyLevels} />}
+            {bottomTab === 'history' && <HistoryTable snapshot={paperId ? paper.fills : undefined} accountId={accountId ?? undefined} symbol={symbol} />}
+            {bottomTab === 'executions' && <ExecutionsTable snapshot={paperId ? paper.fills : undefined} accountId={accountId ?? undefined} />}
             {bottomTab === 'log' && <TradeLog log={log} />}
-            {bottomTab === 'pnl' && <PnlTable accountId={accountId ?? undefined} />}
-            {bottomTab === 'debug' && <DebugLogTab accountId={accountId} />}
+            {bottomTab === 'pnl' && <PnlTable snapshot={paperId ? paper.closed : undefined} accountId={accountId ?? undefined} />}
+            {bottomTab === 'debug' && <DebugLogTab snapshot={debugEvents} accountId={accountId} />}
           </div>
         </div>
 
@@ -1996,14 +2098,21 @@ export function TerminalPage() {
 
         {/* Tab content */}
         <div ref={rightPanelContentRef} className="flex-1 overflow-y-auto flex flex-col">
+          {paperId && paper.error && <p role="alert" className="px-3 py-2 text-xs text-red-300">{paper.error}</p>}
+          {paperId && rightTab === 'manual' && (
+            <label className="flex items-center gap-2 border-b border-white/10 px-3 py-2 text-xs text-slate-400">
+              <input type="checkbox" checked={hedgeMode} onChange={event => setHedgeModeOverride(event.target.checked)} /> Хедж-режим
+            </label>
+          )}
           {rightTab === 'manual' && (
             <>
               {accountId ? (
                 <OrderForm
+                  paper={paperOrderTransport}
                   accountId={accountId}
                   symbol={symbol}
                   onSymbolChange={setSymbol}
-                  lastPrice={lastPrice}
+                  lastPrice={orderPrice}
                   orders={orders}
                   hedgeMode={hedgeMode}
                 />
@@ -2014,19 +2123,20 @@ export function TerminalPage() {
                 </div>
               )}
               <GridForm
+                transport={paperOrderTransport}
                 accountId={accountId ?? ''}
                 symbol={symbol}
                 onSymbolChange={setSymbol}
                 hedgeMode={hedgeMode}
-                lastPrice={lastPrice}
+                lastPrice={orderPrice}
               />
               <div style={{ height: 280 }} className="flex-shrink-0">
-                <Orderbook bids={bids} asks={asks} spread={spread} symbol={symbol} />
+                <Orderbook bids={bids} asks={asks} spread={spread} symbol={symbol} unavailable={!!paperId && paper.exchange === 'binance'} />
               </div>
             </>
           )}
-          {rightTab === 'strategies' && <TerminalStrategiesTab onSymbolChange={setSymbol} orders={orders} positions={positions} tickerPrices={tickerPrices} accountId={accountId} asAccountId={undefined} onStrategySelect={setSelectedStrategy} onCycleNumUpdate={(id, num) => setStrategyCycleNums(prev => ({ ...prev, [id]: num }))} onStrategiesChange={setStrategies} onPairTargetUpdate={setHedgePairTarget} freeMargin={freeMargin} hedgeBots={myBots} pairedClose={pairedClose} />}
-          {rightTab === 'bots' && <TerminalBotsTab onSymbolChange={setSymbol} mine={myBots} loading={botsLoading} action={botAction} onRefresh={refreshBots} />}
+          {rightTab === 'strategies' && (paperId ? renderPaperStrategies() : <TerminalStrategiesTab structureTrades={structureTrades} onSymbolChange={setSymbol} orders={orders} positions={positions} snapshotAccountId={live.snapshotAccountId} tickerPrices={tickerPrices} accountId={accountId} asAccountId={undefined} onStrategySelect={setSelectedStrategy} onCycleNumUpdate={(id, num) => setStrategyCycleNums(prev => ({ ...prev, [id]: num }))} onStrategiesChange={setStrategies} onPairTargetUpdate={setHedgePairTarget} freeMargin={freeMargin} hedgeBots={myBots} pairedClose={pairedClose} />)}
+          {rightTab === 'bots' && renderBots()}
         </div>
 
       </div>{/* /Right panel */}
@@ -2034,7 +2144,7 @@ export function TerminalPage() {
     </div>{/* /Desktop layout */}
       </div>
     </div>
-    {eventsLogOpen && <RecentEventsModal onClose={() => setEventsLogOpen(false)} />}
+    {eventsLogOpen && <RecentEventsModal snapshot={debugEvents} onClose={() => setEventsLogOpen(false)} />}
     </>
   )
 }

@@ -22,6 +22,7 @@ export type User = {
 };
 
 export type PickerAccount = {
+  virtual?: boolean;
   id: string;
   exchangeBadge: string;
   name: string;
@@ -33,7 +34,8 @@ export type SidebarProps = {
   account: Account;
   pickerAccounts?: PickerAccount[];
   selectedAccountId?: string;
-  equity: number;
+  equity: number | null;
+  equityPending?: boolean;
   /** balance unreadable because our server side is down: show a notice instead of $0.00 */
   serverUnavailable?: boolean;
   pnl24h: Pnl;

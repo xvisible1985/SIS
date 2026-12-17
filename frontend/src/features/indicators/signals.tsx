@@ -42,7 +42,39 @@ type EmaXP    = { fast: number; slow: number; dir: string; tf: string }
 type DivP     = { period: number; lookback: number; dir: string; tf: string }
 type StFlipP  = { atr: number; mult: number; dir: string; ttl: number; tf: string }
 
+export const STRUCTURE_BREAK_SHORT_ID = 'structure-break-short'
+
+export const STRUCTURE_BREAK_TIMEFRAMES = [
+  { value: '1', label: '1м' },
+  { value: '5', label: '5м' },
+  { value: '15', label: '15м' },
+  { value: '60', label: '1ч' },
+  { value: '240', label: '4ч' },
+  { value: 'D', label: '1д' },
+]
+
 export const SIGNALS: SignalDef<any>[] = [
+  {
+    id: STRUCTURE_BREAK_SHORT_ID,
+    abbr: 'СВС',
+    name: 'Слом восходящей структуры',
+    cat: 'trend',
+    botEntryOnly: true,
+    desc: 'Шорт после закрытия свечи ниже подтверждённого минимума восходящей структуры.',
+    about: 'Минимальный рост считается от первого минимума структуры до её вершины. 0 отключает фильтр по величине роста. Стоп за подтверждённым максимумом, тейк-профит на 1R от фактической цены входа.',
+    defaults: {
+      tf: '240', pivot_left: 2, pivot_right: 2, min_trend_bars: 12, min_trend_growth_pct: 0,
+      stop_buffer_ticks: 1,
+    },
+    params: [
+      { kind: 'number', key: 'pivot_left', label: 'Свечей слева', min: 1, max: 25, step: 1 },
+      { kind: 'number', key: 'pivot_right', label: 'Свечей справа', min: 1, max: 25, step: 1 },
+      { kind: 'number', key: 'min_trend_bars', label: 'Минимум свечей в тренде', min: 1, max: 120, step: 1 },
+      { kind: 'number', key: 'min_trend_growth_pct', label: 'Минимальный рост, %', min: 0, step: 0.01 },
+      { kind: 'number', key: 'stop_buffer_ticks', label: 'Отступ стопа в тиках', min: 0, max: 100, step: 1 },
+    ],
+    formula: () => <>{name('HH / HL')} {op('→ закрытие ниже HL →')} {name('Short')}</>,
+  },
   {
     id: 'rsi-os', abbr: 'RSI', name: 'RSI Oversold', cat: 'momentum', state: 'buy' as const,
     desc: 'Перепроданность — RSI пробивает нижнюю границу',

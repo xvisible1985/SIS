@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createChart, CandlestickSeries, createSeriesMarkers, type IChartApi, type ISeriesApi, ColorType } from 'lightweight-charts'
 import type { Candle } from '../../hooks/terminal/useCandles'
-import type { Position, ActiveOrder, ChartExecution, StrategyLevel, MatrixRelativePreview } from '../../types'
+import type { Position, ActiveOrder, ChartExecution, Strategy, StrategyLevel, MatrixRelativePreview } from '../../types'
 
 export interface ChartOverlaySettings {
   showPositions: boolean
@@ -34,6 +34,7 @@ interface Props {
   tickerPrices?: Map<string, number>
   safeZone?: { low: number; high: number } | null
   hedgePairTarget?: number | null
+  structureTrades?: Strategy[]
 }
 
 export function parseOrderLabel(linkId: string, side?: string): string {
@@ -188,7 +189,38 @@ export function isCycleLive(
   return (strategyLevels?.length ?? 0) > 0
 }
 
-export function Chart({ candles, candleSymbol, positions, orders, executions, symbol, lastPrice, onLoadMore, overlaySettings, strategyDir, stratIdShort, currentCycleNum, strategyLevels, relativeSlots, relativePreviewAccum, relativePreviewCounter, tickerPrices, safeZone, hedgePairTarget }: Props) {
+export function selectStructureChartTrades(strategies: Strategy[], accountId: string | null, symbol: string, selected: Strategy | null): Strategy[] {
+  if (!accountId) return []
+  const matching = strategies.filter(strategy => strategy.strategy_type === 'structure' &&
+    strategy.symbol === symbol && strategy.account_id === accountId &&
+    (strategy.status === 'active' || strategy.status === 'finishing'))
+  if (selected?.symbol !== symbol || selected.account_id !== accountId) return matching
+  if (selected.strategy_type !== 'structure') return []
+  const selectedTrade = matching.find(trade => trade.id === selected.id)
+  return selectedTrade ? [selectedTrade] : matching
+}
+
+function protectionLabel(order: ActiveOrder, positions: Position[], trades: Strategy[]): string {
+  const price = Number(order.triggerPrice)
+  if (!(price > 0) || order.orderLinkId) return ''
+  const long = order.side === 'Sell'
+  const suffix = long ? '_LONG' : '_SHORT'
+  if (['StopLoss', 'PartialStopLoss'].includes(order.stopOrderType ?? '')) return 'SL' + suffix
+  if (['TakeProfit', 'PartialTakeProfit'].includes(order.stopOrderType ?? '')) return 'TP' + suffix
+  const pos = positions.find(p => p.symbol === order.symbol && p.side === (long ? 'Buy' : 'Sell') &&
+    Number(p.size) > 0 && (!order.category || !p.category || p.category === order.category))
+  if (pos && Number(pos.stopLoss) === price && !(Number(pos.trailingStop) > 0)) return 'SL' + suffix
+  if (pos && Number(pos.takeProfit) === price) return 'TP' + suffix
+  for (const trade of trades) {
+    if (trade.symbol !== order.symbol || trade.strategy_type !== 'structure' ||
+        trade.direction !== (long ? 'long' : 'short') || !['active', 'finishing'].includes(trade.status)) continue
+    if (Number(trade.structure?.stop_price) === price) return 'SL' + suffix
+    if (Number(trade.structure?.take_profit_price) === price) return 'TP' + suffix
+  }
+  return ''
+}
+
+export function Chart({ candles, candleSymbol, positions, orders, executions, symbol, lastPrice, onLoadMore, overlaySettings, strategyDir, stratIdShort, currentCycleNum, strategyLevels, relativeSlots, relativePreviewAccum, relativePreviewCounter, tickerPrices, safeZone, hedgePairTarget, structureTrades }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   // Width of the right price axis (px). Used on phones to lay a scroll-through overlay over it.
   const [priceAxisW, setPriceAxisW] = useState(0)
@@ -513,6 +545,33 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
 
     const cycleIsLive = isCycleLive(currentCycleNum, stratIdShort, strategyLevels)
 
+    const structureLevels: { kind: 'entry' | 'tp' | 'sl'; price: number; isLong: boolean }[] = []
+    const validPrice = (price: number | undefined): price is number => price !== undefined && Number.isFinite(price) && price > 0
+    const tradesOnChart = candleSymbol?.split(':')[0] === symbol ? structureTrades ?? [] : []
+    for (const trade of tradesOnChart) {
+      if (trade.symbol !== symbol || (trade.status !== 'active' && trade.status !== 'finishing')) continue
+      const plan = trade.structure
+      if (!plan || !validPrice(plan.fill_price)) continue
+      const isLong = trade.direction === 'long'
+      if (dirFilter && isLong !== (dirFilter === 'long')) continue
+      structureLevels.push({ kind: 'entry', price: plan.fill_price, isLong })
+      if (validPrice(plan.stop_price)) structureLevels.push({ kind: 'sl', price: plan.stop_price, isLong })
+      if (validPrice(plan.take_profit_price)) structureLevels.push({ kind: 'tp', price: plan.take_profit_price, isLong })
+    }
+    for (const level of structureLevels) {
+      const { kind, price, isLong } = level
+      const enabled = kind === 'entry' ? overlaySettings?.showPositions : kind === 'tp' ? overlaySettings?.showTakeProfit : overlaySettings?.showStopLoss
+      if (enabled === false) continue
+      const color = kind === 'entry' ? '#9ca3af' : kind === 'tp' ? '#5b8cff' : '#f59e0b'
+      const label = kind === 'entry' ? 'ТВХ' : `${kind.toUpperCase()}_${isLong ? 'LONG' : 'SHORT'}`
+      const pct = currentPrice > 0 ? ` ${pctFromPrice(price, currentPrice, isLong)}` : ''
+      priceLineTitlesRef.current.push({ price, color, text: label + pct, filled: false, isEntry: true, leftOffset: 28 })
+      priceLines.current.push(series.createPriceLine({
+        price, color, lineWidth: kind === 'entry' ? 2 : 1, lineStyle: kind === 'entry' ? 0 : 1,
+        axisLabelVisible: false, title: '',
+      }))
+    }
+
     for (const pos of positions.filter(p => {
       if (p.symbol !== symbol) return false
       if (overlaySettings && !overlaySettings.showPositions) return false
@@ -522,15 +581,17 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
       const price = parseFloat(pos.entryPrice)
       if (!price) continue
       const pct = currentPrice > 0 ? ` ${pctFromPrice(price, currentPrice, pos.side === 'Buy')}` : ''
-      if (!stratIdShort) priceLineTitlesRef.current.push({ price, color: '#9ca3af', text: `ТВХ${pct}`, filled: false, isEntry: true, leftOffset: 28 })
-      priceLines.current.push(series.createPriceLine({
-        price,
-        color: '#9ca3af',
-        lineWidth: 2,
-        lineStyle: 0,
-        axisLabelVisible: false,
-        title: '',
-      }))
+      if (!structureLevels.some(level => level.kind === 'entry' && level.price === price && level.isLong === (pos.side === 'Buy'))) {
+        if (!stratIdShort) priceLineTitlesRef.current.push({ price, color: '#9ca3af', text: `ТВХ${pct}`, filled: false, isEntry: true, leftOffset: 28 })
+        priceLines.current.push(series.createPriceLine({
+          price,
+          color: '#9ca3af',
+          lineWidth: 2,
+          lineStyle: 0,
+          axisLabelVisible: false,
+          title: '',
+        }))
+      }
 
       // Trailing stop lines — drawn when Bybit reports trailingStop on the position.
       const tsCallback = parseFloat(pos.trailingStop ?? '0')
@@ -595,6 +656,11 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
 
     for (const ord of orders.filter(o => {
       if (o.symbol !== symbol) return false
+      // Exchange-created position protection has no client link. The structure
+      // line already represents the same closing-side trigger and uses TP/SL visibility.
+      if (!o.orderLinkId && Number(o.triggerPrice) > 0 && structureLevels.some(level =>
+        level.kind !== 'entry' && level.price === Number(o.triggerPrice) && level.isLong === (o.side === 'Sell'),
+      )) return false
       // Hide orders belonging to a different strategy (ghost orders from deleted strategies).
       if (isOtherStrategyLinkId(o.orderLinkId, stratIdShort)) return false
       if (stratIdShort && o.orderLinkId?.includes(stratIdShort)) {
@@ -607,7 +673,7 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
           if (ordCycle !== null && ordCycle !== effectiveCycleNum) return false
         }
       }
-      const lbl = parseOrderLabel(o.orderLinkId, o.side)
+      const lbl = protectionLabel(o, positions, tradesOnChart) || parseOrderLabel(o.orderLinkId, o.side)
       // Skip exchange orders whose level is tracked as virtual in strategyLevels
       const lvMatch = lbl.match(/^L(\d+)/)
       if (lvMatch && virtualLevelIdxs.has(parseInt(lvMatch[1]))) return false
@@ -628,7 +694,7 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
       return true
     })) {
       const isLong = ord.side === 'Buy'
-      const label = resolveLabel(parseOrderLabel(ord.orderLinkId, ord.side))
+      const label = protectionLabel(ord, positions, tradesOnChart) || resolveLabel(parseOrderLabel(ord.orderLinkId, ord.side))
       const color = label.startsWith('TP') ? '#5b8cff' : label.startsWith('SL_L') ? '#facc15' : label.startsWith('SL') ? '#f59e0b' : (isLong ? '#34d399' : '#f87171')
       const isTpSl = label.startsWith('TP') || label.startsWith('SL')
       // TP_LONG/SL_LONG close a long position (side=Sell); use long-perspective sign: +=above level, -=below
@@ -910,7 +976,7 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
         }))
       }
     }
-  }, [positions, orders, executions, symbol, lastPrice, afterSetData, overlaySettings, effectiveDir, stratIdShort, currentCycleNum, strategyLevels, relativePreviewAccum, relativePreviewCounter])
+  }, [positions, orders, executions, symbol, lastPrice, afterSetData, overlaySettings, effectiveDir, stratIdShort, currentCycleNum, strategyLevels, relativePreviewAccum, relativePreviewCounter, structureTrades, candleSymbol])
 
   // Price line title labels overlay — custom HTML, since v5 couples title with axisLabelVisible
   useEffect(() => {
@@ -967,7 +1033,7 @@ export function Chart({ candles, candleSymbol, positions, orders, executions, sy
     update()
     let rafId = requestAnimationFrame(function loop() { update(); rafId = requestAnimationFrame(loop) })
     return () => { cancelAnimationFrame(rafId); container.innerHTML = '' }
-  }, [positions, orders, executions, symbol, lastPrice, afterSetData, overlaySettings, effectiveDir, stratIdShort, currentCycleNum, strategyLevels, relativePreviewAccum, relativePreviewCounter])
+  }, [positions, orders, executions, symbol, lastPrice, afterSetData, overlaySettings, effectiveDir, stratIdShort, currentCycleNum, strategyLevels, relativePreviewAccum, relativePreviewCounter, structureTrades, candleSymbol])
 
   // Execution markers
   useEffect(() => {

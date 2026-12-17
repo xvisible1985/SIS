@@ -235,7 +235,7 @@ export function SignalChartPage() {
             className="flex-1 overflow-y-auto"
             style={{ scrollbarWidth: 'thin', scrollbarColor: 'rgba(255,255,255,.1) transparent' }}
           >
-            {SIGNALS.map(sig => {
+            {SIGNALS.filter(sig => !sig.botEntryOnly).map(sig => {
               const isExpanded = expandedId === sig.id
               const entry      = cache[sig.id]
               const isLoading  = entry?.status === 'loading'

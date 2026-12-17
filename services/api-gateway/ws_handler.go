@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -32,6 +33,10 @@ func (s *Server) StrategiesUpdatesStream(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer conn.Close()
+	ctx, cancel := watchStrategySocket(r.Context(), conn)
+	defer cancel()
+	ping := time.NewTicker(15 * time.Second)
+	defer ping.Stop()
 
 	type statusUpdate struct {
 		ID           string             `json:"id"`
@@ -58,10 +63,14 @@ func (s *Server) StrategiesUpdatesStream(w http.ResponseWriter, r *http.Request)
 
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
+		case <-ping.C:
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)); err != nil {
+				return
+			}
 		case <-ticker.C:
-			rows, err := s.pool.Query(r.Context(), `
+			rows, err := s.pool.Query(ctx, `
 				SELECT s.id, s.status, s.symbol,
 					COALESCE(s.signal_configs::text, '[]'),
 					COALESCE((
@@ -85,6 +94,8 @@ func (s *Server) StrategiesUpdatesStream(w http.ResponseWriter, r *http.Request)
 				continue
 			}
 			var updates []statusUpdate
+			currentIDs := make(map[string]struct{}, len(lastSeen))
+			complete := true
 			for rows.Next() {
 				var id, status, symbol, sigConfigsJSON string
 				var activeLevels int
@@ -92,8 +103,10 @@ func (s *Server) StrategiesUpdatesStream(w http.ResponseWriter, r *http.Request)
 				var manualAlert *string
 				var cycleNum int
 				if rows.Scan(&id, &status, &symbol, &sigConfigsJSON, &activeLevels, &volumeUSDT, &manualAlert, &cycleNum) != nil {
+					complete = false
 					continue
 				}
+				currentIDs[id] = struct{}{}
 				// Compute signal state directly — works for active AND stopped strategies
 				sigState := computeSignalState(s.signalEngine, symbol, sigConfigsJSON)
 				prev := lastSeen[id]
@@ -119,23 +132,12 @@ func (s *Server) StrategiesUpdatesStream(w http.ResponseWriter, r *http.Request)
 			}
 			rows.Close()
 
-			// Detect strategies deleted from DB: present in lastSeen but no longer in DB.
-			if len(lastSeen) > 0 {
-				idRows, err2 := s.pool.Query(r.Context(), `SELECT id FROM strategies WHERE owner_id=$1`, userID)
-				if err2 == nil {
-					currentIDs := make(map[string]struct{}, len(lastSeen))
-					for idRows.Next() {
-						var sid string
-						if idRows.Scan(&sid) == nil {
-							currentIDs[sid] = struct{}{}
-						}
-					}
-					idRows.Close()
-					for id := range lastSeen {
-						if _, ok := currentIDs[id]; !ok {
-							updates = append(updates, statusUpdate{ID: id, Status: "deleted"})
-							delete(lastSeen, id)
-						}
+			// The status query includes every strategy for this owner.
+			if complete && rows.Err() == nil {
+				for id := range lastSeen {
+					if _, exists := currentIDs[id]; !exists {
+						updates = append(updates, statusUpdate{ID: id, Status: "deleted"})
+						delete(lastSeen, id)
 					}
 				}
 			}
@@ -144,11 +146,33 @@ func (s *Server) StrategiesUpdatesStream(w http.ResponseWriter, r *http.Request)
 				continue
 			}
 			data, _ := json.Marshal(updates)
+			if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return
+			}
 			if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
 				return
 			}
 		}
 	}
+}
+
+// Read control frames even when the UI never sends an application message.
+// A hijacked HTTP request can remain alive after a TCP disconnect.
+func watchStrategySocket(parent context.Context, conn *websocket.Conn) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	conn.SetReadLimit(512)
+	const timeout = 45 * time.Second
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(timeout)) })
+	go func() {
+		defer cancel()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	return ctx, cancel
 }
 
 func ptrStrEqual(a, b *string) bool {
@@ -194,6 +218,10 @@ func (s *Server) StrategyEventsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	ctx, cancel := watchStrategySocket(r.Context(), conn)
+	defer cancel()
+	ping := time.NewTicker(15 * time.Second)
+	defer ping.Stop()
 
 	type eventRow struct {
 		Message   string    `json:"message"`
@@ -206,10 +234,14 @@ func (s *Server) StrategyEventsStream(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
+		case <-ping.C:
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)); err != nil {
+				return
+			}
 		case <-ticker.C:
-			rows, err := s.pool.Query(r.Context(),
+			rows, err := s.pool.Query(ctx,
 				`SELECT message, level, created_at
 				 FROM strategy_events
 				 WHERE strategy_id = $1 AND created_at > $2
@@ -231,6 +263,9 @@ func (s *Server) StrategyEventsStream(w http.ResponseWriter, r *http.Request) {
 			}
 			since = events[len(events)-1].CreatedAt
 			data, _ := json.Marshal(events)
+			if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return
+			}
 			if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
 				return
 			}

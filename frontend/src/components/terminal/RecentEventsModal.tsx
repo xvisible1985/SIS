@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
+import type { DebugEvent } from '../../hooks/terminal/useDebugEventsWs'
 import { apiClient } from '../../api/client'
 
 interface RecentEvent {
@@ -80,17 +81,23 @@ function fmtDate(iso: string) {
 
 interface Props {
   onClose: () => void
+  snapshot?: DebugEvent[]
 }
 
 type LevelFilter = 'all' | 'error' | 'warn' | 'info'
 
-export function RecentEventsModal({ onClose }: Props) {
-  const [events, setEvents]         = useState<RecentEvent[]>([])
-  const [loading, setLoading]       = useState(true)
+export function RecentEventsModal({ onClose, snapshot }: Props) {
+  const [liveEvents, setEvents]         = useState<RecentEvent[]>([])
+  const [liveLoading, setLoading]       = useState(true)
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all')
   const [sourceFilter, setSourceFilter] = useState('')
   const [minutes, setMinutes]       = useState(30)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
+
+  const events = snapshot?.map(event => ({
+    ...event, source: event.bot_name, strategy_name: event.bot_name, strategy_type: '',
+  })).filter(event => Date.parse(event.created_at) >= Date.now() - minutes * 60_000) ?? liveEvents
+  const loading = !snapshot && liveLoading
 
   // Drag state
   const [pos, setPos] = useState({ x: Math.max(0, (window.innerWidth - 860) / 2), y: 60 })
@@ -99,20 +106,22 @@ export function RecentEventsModal({ onClose }: Props) {
   const modalRef = useRef<HTMLDivElement>(null)
 
   const load = useCallback(async () => {
+    if (snapshot) return
     try {
       const res = await apiClient.get<RecentEvent[]>(`/events/recent?minutes=${minutes}`)
       setEvents(Array.isArray(res.data) ? res.data : [])
       setLastUpdated(new Date())
     } catch { /* silent */ }
     finally { setLoading(false) }
-  }, [minutes])
+  }, [minutes, snapshot])
 
   useEffect(() => {
+    if (snapshot) return
     setLoading(true)
     load()
     const id = setInterval(load, 20_000)
     return () => clearInterval(id)
-  }, [load])
+  }, [load, snapshot])
 
   // Drag handlers
   const onMouseDown = useCallback((e: React.MouseEvent) => {

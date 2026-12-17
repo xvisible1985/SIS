@@ -18,7 +18,8 @@ func StoreBatch(ctx context.Context, pool *pgxpool.Pool, candles []models.Candle
 	batch := &pgx.Batch{}
 	sql := `INSERT INTO candles (exchange,symbol,market,timeframe,open_time,open,high,low,close,volume)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-			ON CONFLICT DO NOTHING`
+			ON CONFLICT (exchange,symbol,market,timeframe,open_time) DO UPDATE
+			SET open=EXCLUDED.open,high=EXCLUDED.high,low=EXCLUDED.low,close=EXCLUDED.close,volume=EXCLUDED.volume`
 	for _, c := range candles {
 		batch.Queue(sql, string(c.Exchange), c.Symbol, string(c.Market), string(c.Timeframe),
 			c.OpenTime, c.Open, c.High, c.Low, c.Close, c.Volume)

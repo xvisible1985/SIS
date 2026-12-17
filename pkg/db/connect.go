@@ -11,12 +11,22 @@ import (
 
 // Connect opens a pgxpool connection to TimescaleDB and verifies connectivity.
 func Connect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return connect(ctx, dsn, 1, 4)
+}
+
+// ConnectAPI opens the API gateway pool. Together with four background pools
+// the application uses up to 40 of the production database's 50 connections.
+func ConnectAPI(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return connect(ctx, dsn, 2, 24)
+}
+
+func connect(ctx context.Context, dsn string, minConns, maxConns int32) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("db: parse config: %w", err)
 	}
-	cfg.MaxConns = 40
-	cfg.MinConns = 5
+	cfg.MaxConns = maxConns
+	cfg.MinConns = minConns
 	// pgBouncer transaction mode не совместим с именованными prepared statements
 	// (QueryExecModeCacheStatement). CacheDescribe получает типы колонок через
 	// анонимный Describe, кэширует их на стороне клиента и совместим с pgBouncer.

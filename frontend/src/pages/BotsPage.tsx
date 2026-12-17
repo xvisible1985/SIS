@@ -1,3 +1,5 @@
+import { PaperAccounts } from '../components/PaperAccounts'
+import { useSelectedAccount } from '../contexts/AccountContext'
 import { useState, useMemo } from 'react';
 import { BotsPage as BotsPageUI } from '../features/bots/BotsPage';
 import { BotForm } from '../features/bots/components/BotForm';
@@ -91,6 +93,11 @@ function toFeaturedBot(b: Bot): FeaturedBot {
 }
 
 export function BotsPage() {
+  const { selectedPaperId } = useSelectedAccount()
+  return selectedPaperId ? <PaperAccounts key={selectedPaperId} botAccountId={selectedPaperId} /> : <RealBotsPage />
+}
+
+function RealBotsPage() {
   const { catalog, mine, loading, action, refresh } = useBots();
   const signalCounts = useBotSignalCounts(!loading);
 

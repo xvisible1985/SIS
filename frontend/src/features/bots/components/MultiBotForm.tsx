@@ -116,7 +116,24 @@ export function MultiBotForm({ signalBot, hedgeBot, onClose, onSaved }: Props) {
     e.target.value = '';
   }
 
+  const settingsKey = JSON.stringify([name, description, fullDescription, isPublic, afterStopMode, autoMode, maxStrategies, maxLongStrategies, maxShortStrategies, maxMarginUsdt, maxSymConsecutiveRuns, selectedAccountId]);
+  const initialSettings = useRef(settingsKey);
   async function handleSave() {
+    if (signalBot && hedgeBot && signalRef.current?.settingsUnchanged && hedgeRef.current?.settingsUnchanged &&
+        avatarUrl !== (signalBot.avatarUrl ?? '') && settingsKey === initialSettings.current) {
+      setSubmitting(true);
+      setSubmitError(null);
+      try {
+        await Promise.all([signalBot, hedgeBot].map(leg => apiClient.patch("/bots/" + leg.id, { avatarUrl })));
+        onSaved();
+        onClose();
+      } catch (error) {
+        setSubmitError(error instanceof Error ? error.message : 'Не удалось сохранить иконку');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     if (!name.trim()) {
       setTab('basic');
       setSubmitError('Название обязательно');

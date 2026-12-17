@@ -3,6 +3,7 @@ import { getTradeHistory, getTradeHistorySymbols, type TradeHistoryRow, type Tra
 import { listStrategies } from '../api/strategies'
 import { listAccounts, clearAccountStats } from '../api/accounts'
 import { apiClient } from '../api/client'
+import { getPaperTradeFilters, getPaperTradeHistory } from '../api/paperPortfolio'
 import { useSelectedAccount } from '../contexts/AccountContext'
 import type { Bot } from '../features/bots/types'
 import type { ExchangeAccount } from '../types'
@@ -39,7 +40,7 @@ function fmtDateTime(iso: string): string {
 
 function fmtDuration(openIso: string, closeIso: string): string {
   const ms = new Date(closeIso).getTime() - new Date(openIso).getTime()
-  if (ms < 0) return '—'
+  if (!Number.isFinite(ms) || ms < 0) return '—'
   const totalMin = Math.floor(ms / 60000)
   const h = Math.floor(totalMin / 60)
   const m = totalMin % 60
@@ -408,6 +409,7 @@ function PairSummaryRow({ symbol, combinedNetPnl }: { symbol: string; combinedNe
 // ── TradeRow ──────────────────────────────────────────────────────────────────
 
 function ExitBadge({ result, source }: { result: string; source?: string }) {
+  if (result === 'closed') return <span className="px-1.5 py-0.5 rounded font-medium bg-gray-800 text-gray-400">Закрыто</span>
   if (result === 'tp') {
     return <span className="px-1.5 py-0.5 rounded font-medium bg-green-500/15 text-green-400">TP</span>
   }
@@ -500,7 +502,11 @@ function TradeRow({ t, isPaired }: { t: TradeHistoryRow; isPaired?: boolean }) {
 type FilterItem = { id: string; label: string; kind: 'bot' | 'strategy' }
 
 export function TradeHistoryPage() {
-  const { selectedAccountId } = useSelectedAccount()
+  const { selectedAccountId, selectedPaperId } = useSelectedAccount()
+  return <TradeHistoryContent key={selectedPaperId || 'live'} selectedAccountId={selectedPaperId ? '' : selectedAccountId} selectedPaperId={selectedPaperId} />
+}
+
+function TradeHistoryContent({ selectedAccountId, selectedPaperId }: { selectedAccountId: string; selectedPaperId: string }) {
   const [accounts, setAccounts]         = useState<ExchangeAccount[]>([])
   const [clearingStats, setClearingStats] = useState(false)
   const [filterItems, setFilterItems]   = useState<FilterItem[]>([])
@@ -524,16 +530,27 @@ export function TradeHistoryPage() {
 
   // ── Fetch accounts (for the "Очистить статистику" button + cleared-on hint) ──
   useEffect(() => {
+    if (selectedPaperId) return
     listAccounts()
       .then(a => setAccounts(a.filter(x => x.is_active)))
       .catch(() => {})
-  }, [])
+  }, [selectedPaperId])
 
   useEffect(() => {
+    if (selectedPaperId) {
+      let cancelled = false
+      getPaperTradeFilters(selectedPaperId).then(({ symbols, botName }) => {
+        if (cancelled) return
+        setSymbolOptions(symbols)
+        setFilterItems(botName ? [{ id: 'bot:' + selectedPaperId, label: botName, kind: 'bot' }] : [])
+      }).catch(() => {})
+      return () => { cancelled = true }
+    }
     getTradeHistorySymbols(selectedAccountId || undefined).then(setSymbolOptions).catch(() => {})
-  }, [selectedAccountId])
+  }, [selectedAccountId, selectedPaperId])
 
   useEffect(() => {
+    if (selectedPaperId) return
     Promise.all([
       apiClient.get<{ catalog: Bot[]; mine: Bot[] }>('/bots', { params: { accountId: selectedAccountId } })
         .then(r => r.data.mine ?? []).catch(() => [] as Bot[]),
@@ -576,7 +593,7 @@ export function TradeHistoryPage() {
 
       setFilterItems(items)
     })
-  }, [selectedAccountId])
+  }, [selectedAccountId, selectedPaperId])
 
   // ── Load trade history from DB ────────────────────────────────────────────
   const loadDB = useCallback(async (off: number, silent = false) => {
@@ -599,7 +616,7 @@ export function TradeHistoryPage() {
     if (dateFrom) params.from = new Date(dateFrom).toISOString()
     if (dateTo)   params.to   = new Date(dateTo + 'T23:59:59').toISOString()
     try {
-      const res = await getTradeHistory(params)
+      const res = selectedPaperId ? await getPaperTradeHistory(selectedPaperId, params) : await getTradeHistory(params)
       setStats(res.stats ?? null)
       setTrades(res.trades ?? [])
       setTotal(res.total ?? 0)
@@ -609,7 +626,7 @@ export function TradeHistoryPage() {
     } finally {
       if (!silent) setLoading(false)
     }
-  }, [selectedAccountId, filterItem, filterSymbol, filterSource, filterResult, dateFrom, dateTo, sortCol, sortDir])
+  }, [selectedAccountId, selectedPaperId, filterItem, filterSymbol, filterSource, filterResult, dateFrom, dateTo, sortCol, sortDir])
 
   const load = useCallback((off: number, silent = false) => {
     loadDB(off, silent)

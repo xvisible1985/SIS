@@ -2,21 +2,23 @@ import { useEffect, useState } from 'react'
 import { listExecutions } from '../../api/trader'
 import type { TraderExecution } from '../../types'
 
-interface Props { accountId?: string }
+interface Props { accountId?: string; snapshot?: TraderExecution[] }
 
-export function ExecutionsTable({ accountId }: Props) {
-  const [execs, setExecs] = useState<TraderExecution[]>([])
+export function ExecutionsTable({ accountId, snapshot }: Props) {
+  const [remoteExecs, setExecs] = useState<TraderExecution[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [type, setType] = useState('all')
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
+    if (snapshot) return
     setLoading(true)
     listExecutions({ account_id: accountId, type: type === 'all' ? undefined : type, page, limit: 100 })
       .then(r => { setExecs(r.executions); setTotal(r.total) })
       .finally(() => setLoading(false))
-  }, [accountId, type, page])
+  }, [accountId, type, page, snapshot])
+  const execs = snapshot?.filter(row => type === 'all' || row.exec_type === type) ?? remoteExecs
 
   return (
     <div className="flex flex-col h-full">

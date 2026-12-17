@@ -306,9 +306,9 @@ func accumulateMatrixLevelSLPnlNow(ctx context.Context, pool *pgxpool.Pool, in M
 type MatrixLevelSLRecordInput struct {
 	Strategy   Strategy
 	CycleNum   int
-	OrderID    string    // the filled SL order's id — dedup key via idx_trade_history_bybit_close
-	EntryPrice float64   // the level's own fill price
-	ExitPrice  float64   // the SL trigger/fill price
+	OrderID    string  // the filled SL order's id — dedup key via idx_trade_history_bybit_close
+	EntryPrice float64 // the level's own fill price
+	ExitPrice  float64 // the SL trigger/fill price
 	Qty        float64
 	VolumeUSDT float64
 	OpenedAt   time.Time // when the level's entry order was placed
@@ -573,6 +573,10 @@ func RecordStrategyTrade(pool *pgxpool.Pool, ex trader.Exchange, in TradeRecordI
 	// can't be trusted for a paired (matrix/hedge) symbol. Funding now only reaches
 	// accumulated_pnl (the value paired-close/breakeven decisions read) via that path.
 	netPnl := grossPnl - fees
+	if bybitPnl != nil {
+		_, isBybit := ex.(*trader.BybitExchange)
+		grossPnl, netPnl = trader.ClosedPnlAmounts(*bybitPnl, isBybit, fees, funding)
+	}
 	pnlPct := 0.0
 	if totalUSDT > 0 {
 		pnlPct = grossPnl / totalUSDT * 100

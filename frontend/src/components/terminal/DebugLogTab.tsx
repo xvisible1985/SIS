@@ -24,8 +24,9 @@ const DIR_LABEL: Record<string, string> = {
   short: 'S',
 }
 
-export function DebugLogTab({ accountId }: { accountId: string | null }) {
-  const { events, clear } = useDebugEventsWs(true, accountId)
+export function DebugLogTab({ accountId, snapshot }: { accountId: string | null; snapshot?: DebugEvent[] }) {
+  const { events: wsEvents, clear } = useDebugEventsWs(!snapshot, accountId)
+  const events = snapshot ?? wsEvents
 
   const [levelFilter, setLevelFilter] = useState<'' | 'info' | 'warn' | 'error'>('')
   const [sourceFilter, setSourceFilter] = useState<'' | 'strategy' | 'bot'>('')
@@ -107,7 +108,7 @@ export function DebugLogTab({ accountId }: { accountId: string | null }) {
           )}
           <span className="text-[10px] text-slate-600">{filtered.length}</span>
           <button
-            onClick={clear}
+            onClick={clear} disabled={!!snapshot}
             className="px-2 py-0.5 rounded text-[10px] text-slate-500 hover:text-slate-300 border border-white/[.06] hover:border-white/[.14]"
           >Очистить</button>
         </div>

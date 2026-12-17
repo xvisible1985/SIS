@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getDashboard, getDashboardDeposit, type DepositDay, type DashboardData, type DailyPnL, type EquityPoint, type DashboardPeriod } from '../api/dashboard'
-import { getAccountBalance, getAccountPositions, listAccounts, clearAccountStats } from '../api/accounts'
+import { getAccountPositions, listAccounts, clearAccountStats } from '../api/accounts'
+import { getPaperDashboard, getPaperDeposit } from '../api/paperPortfolio'
 import { useSelectedAccount } from '../contexts/AccountContext'
 import type { Position, ExchangeAccount } from '../types'
 import { T, mono, grotesk, fmt$, fmtPct, Card, NoData, useIsMobile } from '../components/dashboard/shared'
@@ -442,8 +443,8 @@ function PeriodTabs({ value, onChange, isMobile = false }: { value: Period; onCh
 }
 
 // ─── Hero card ────────────────────────────────────────────────────────────────
-function HeroCard({ data, period, equity, equityChange, isMobile = false }: {
-  data: DashboardData; period: Period; equity: number | null; equityChange: { usd: number; pct: number } | null; isMobile?: boolean
+function HeroCard({ data, period, equity, equityPending = false, equityChange, isMobile = false }: {
+  equityPending?: boolean; data: DashboardData; period: Period; equity: number | null; equityChange: { usd: number; pct: number } | null; isMobile?: boolean
 }) {
   const { stats, daily_pnl, recent_trades } = data
   const pLabel = PERIODS.find(p => p.id === period)?.label ?? period
@@ -473,18 +474,18 @@ function HeroCard({ data, period, equity, equityChange, isMobile = false }: {
       }}>
         <div style={{ position: 'absolute', top: -40, right: -40, width: 200, height: 200, pointerEvents: 'none', background: 'radial-gradient(circle,rgba(91,140,255,.3),transparent 60%)', filter: 'blur(16px)' }} />
         {/* Equity row */}
-        <Lbl>{equity != null ? 'Equity' : `P&L · ${pLabel}`}</Lbl>
+        <Lbl>{equityPending ? 'Equity · обновляется' : 'Equity'}</Lbl>
         <div style={{ ...grotesk, fontSize: 30, fontWeight: 700, color: '#fff', letterSpacing: '-0.8px', marginTop: 4, lineHeight: 1.05, display: 'flex', alignItems: 'baseline', gap: 6 }}>
-          {equity != null ? fmt$(equity) : fmt$(stats.total_pnl)}
+          {equity != null ? fmt$(equity) : '—'}
           <span style={{ fontSize: 12, color: T.dim, fontFamily: 'Inter,sans-serif', fontWeight: 500 }}>USDT</span>
         </div>
-        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
+        {!equityPending && <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
           {equityChange != null
             ? <Delta val={equityChange.usd} pct={equityChange.pct} size="md" />
             : <Delta val={stats.total_pnl} size="md" />
           }
           <span style={{ fontSize: 11, color: T.dim }}>за {pLabel}</span>
-        </div>
+        </div>}
         {/* Key P&L rows */}
         <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 5, paddingBottom: 12, borderBottom: `1px solid rgba(255,255,255,.06)` }}>
           <SmRow label="Реализованный P&L" value={fmt$(stats.total_pnl)} c={stats.total_pnl >= 0 ? T.green : T.red} />
@@ -508,18 +509,18 @@ function HeroCard({ data, period, equity, equityChange, isMobile = false }: {
 
       {/* LEFT */}
       <div style={{ padding: '22px 24px', position: 'relative', borderRight: '1px solid rgba(255,255,255,.05)' }}>
-        <Lbl>{equity != null ? 'Equity' : `P&L · ${pLabel}`}</Lbl>
+        <Lbl>{equityPending ? 'Equity · обновляется' : 'Equity'}</Lbl>
         <div style={{ ...grotesk, fontSize: 36, fontWeight: 700, color: '#fff', letterSpacing: '-1px', marginTop: 4, lineHeight: 1.05, display: 'flex', alignItems: 'baseline', gap: 8 }}>
-          {equity != null ? fmt$(equity) : fmt$(stats.total_pnl)}
+          {equity != null ? fmt$(equity) : '—'}
           <span style={{ fontSize: 13, color: T.dim, fontFamily: 'Inter,sans-serif', fontWeight: 500 }}>USDT</span>
         </div>
-        <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
+        {!equityPending && <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
           {equityChange != null
             ? <Delta val={equityChange.usd} pct={equityChange.pct} size="lg" />
             : <Delta val={stats.total_pnl} size="lg" />
           }
           <span style={{ fontSize: 11, color: T.dim }}>за {pLabel}</span>
-        </div>
+        </div>}
         <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 6 }}>
           <SmRow label="Реализованный P&L" value={fmt$(stats.total_pnl)} c={stats.total_pnl >= 0 ? T.green : T.red} />
           <SmRow label="Лучшая сделка" value={fmt$(stats.best_trade)} c={T.green} />
@@ -829,30 +830,37 @@ function PartsBar({ parts }: { parts: Record<DepPartKey, number> }) {
   )
 }
 
-function PartsGrid({ parts, trades }: { parts: DepParts; trades?: number }) {
+function PartsGrid({ parts, trades, compact = false, includeFlows = false }: { parts: DepParts; trades?: number; compact?: boolean; includeFlows?: boolean }) {
   const flows = [
     { label: 'Ввод', v: parts.deposits_usd },
     { label: 'Вывод', v: -parts.withdrawals_usd },
   ].filter(f => Math.abs(f.v) >= 0.005)
+  const items = [
+    ...DEP_PARTS.map(p => ({ key: p.key, label: p.label, value: parts[p.key], color: p.color, hint: p.hint, trades: p.key === 'realized_usd' ? trades : undefined })),
+    ...(includeFlows ? [
+      { key: 'deposit-flow', label: 'Ввод', value: parts.deposits_usd, color: T.green, hint: 'Внесено за период', trades: undefined },
+      { key: 'withdraw-flow', label: 'Вывод', value: -parts.withdrawals_usd, color: T.red, hint: 'Выведено за период', trades: undefined },
+    ] : []),
+  ]
   return (
     <div style={{ marginTop: 9 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '5px 16px' }}>
-        {DEP_PARTS.map(p => {
-          const v = parts[p.key]
+      <div style={{ display: 'grid', gridTemplateColumns: compact && includeFlows ? 'repeat(6, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))', gap: compact && includeFlows ? '5px 10px' : '5px 16px' }}>
+        {items.map(p => {
+          const v = p.value
           const zero = Math.abs(v) < 0.005
           return (
-            <div key={p.key} title={p.hint} style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+            <div key={p.key} title={p.hint} style={{ display: 'flex', alignItems: 'center', gap: compact ? 5 : 7, minWidth: 0 }}>
               <span style={{ width: 7, height: 7, borderRadius: 2, background: p.color, flexShrink: 0, opacity: zero ? 0.3 : 1 }} />
-              <span style={{ fontSize: 11, color: T.dim, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {p.label}{p.key === 'realized_usd' && trades ? ` · ${trades}` : ''}
+              <span style={{ fontSize: compact ? 12 : 11, color: T.dim, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {p.label}{p.key === 'realized_usd' && p.trades ? ` · ${p.trades}` : ''}
               </span>
-              <span style={{ flex: 1 }} />
-              <span style={{ ...mono, fontSize: 12, fontWeight: 600, color: zero ? T.faint : v > 0 ? T.green : T.red }}>{zero ? '—' : sgn(v)}</span>
+              {!compact && <span style={{ flex: 1 }} />}
+              <span style={{ ...mono, fontSize: compact ? 13 : 12, fontWeight: 600, color: zero ? T.faint : v > 0 ? T.green : T.red }}>{zero ? '—' : sgn(v)}</span>
             </div>
           )
         })}
       </div>
-      {flows.length > 0 && (
+      {!includeFlows && flows.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginTop: 8, paddingTop: 7, borderTop: `1px dashed ${T.border}` }}>
           <span style={{ fontSize: 10, color: T.faint, textTransform: 'uppercase', letterSpacing: '1px', fontWeight: 600 }}>Движение средств</span>
           <span style={{ flex: 1 }} />
@@ -871,6 +879,7 @@ const GROUP_TABS: { id: DepositGroup; label: string }[] = [
   { id: 'day', label: 'День' },
   { id: 'week', label: 'Неделя' },
   { id: 'month', label: 'Месяц' },
+  { id: 'year', label: 'Год' },
 ]
 
 // Dirty-deposit companion: clean balance + drawdown (floating loss of open positions).
@@ -906,8 +915,60 @@ function DrawdownStrip({ dd }: { dd: Drawdown | null }) {
   )
 }
 
-function DepositSliceCard({ s }: { s: DepositSlice }) {
+function tradeCountWord(count: number): string {
+  const lastTwo = count % 100
+  const last = count % 10
+  if (last === 1 && lastTwo !== 11) return 'сделка'
+  if (last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14)) return 'сделки'
+  return 'сделок'
+}
+function DepositSliceCard({ s, modalView = false, dashboardView = false }: { s: DepositSlice; modalView?: boolean; dashboardView?: boolean }) {
   const pos = s.result_usd >= 0
+  if (dashboardView) {
+    return (
+      <div data-testid="deposit-day" title={s.label + ' · ' + s.trades + ' ' + tradeCountWord(s.trades)}
+        style={{ ...mono, display: 'grid', gridTemplateColumns: '1fr auto minmax(8ch,auto) minmax(6ch,auto)', alignItems: 'center', gap: 8, flexShrink: 0, minHeight: 38, lineHeight: '18px', padding: '0 8px', borderBottom: '1px solid ' + T.border, whiteSpace: 'nowrap', textAlign: 'right', fontSize: 11, color: T.dim }}>
+        <div style={{ ...grotesk, textAlign: 'left', whiteSpace: 'normal', lineHeight: '17px' }}>
+          <time dateTime={s.day} style={{ fontSize: 13, fontWeight: 700, color: T.text }}>{s.label}{s.sublabel && ' ' + s.sublabel}</time>{' '}
+          <span style={{ fontSize: 11, color: T.dim, whiteSpace: 'nowrap' }}>({s.trades} {tradeCountWord(s.trades)})</span>
+        </div>
+        <strong style={{ fontSize: 13, color: T.text }}>{fmt$(s.equity_close)}</strong>
+        <span style={{ fontSize: 12, fontWeight: 600, color: pos ? T.green : T.red }}>({sgn(s.result_usd)})</span>
+        <span style={{ color: pos ? T.green : T.red }}>{fmtPct(s.result_pct)}</span>
+      </div>
+    )
+  }
+  if (modalView) {
+    const flow = s.deposits_usd - s.withdrawals_usd
+    const metric = (label: string, value: number) => (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, padding: '5px 8px', border: `1px solid ${T.border}`, borderRadius: 7, background: 'rgba(255,255,255,.025)', whiteSpace: 'nowrap' }}>
+        <span style={{ fontSize: 11, color: T.dim }}>{label}</span>
+        <b style={{ ...mono, fontSize: 11, fontWeight: 600, color: Math.abs(value) < 0.005 ? T.faint : value > 0 ? T.green : T.red }}>{Math.abs(value) < 0.005 ? '—' : sgn(value)}</b>
+      </span>
+    )
+    return (
+      <div data-testid="deposit-day" style={{ display: 'grid', gridTemplateColumns: 'minmax(140px,.9fr) minmax(460px,3.2fr) minmax(220px,1.4fr)', alignItems: 'center', gap: 14, minHeight: 58, padding: '8px 12px', borderBottom: `1px solid ${T.border}`, minWidth: 900 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ ...grotesk, fontSize: 13, fontWeight: 700, color: T.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {s.label}{s.sublabel && <span style={{ ...mono, fontSize: 10, color: T.faint, marginLeft: 6 }}>{s.sublabel}</span>}
+            {s.live && <span style={{ marginLeft: 7, fontSize: 10, color: T.blue, textTransform: 'uppercase' }}>идёт</span>}
+            {s.estimated && <span style={{ marginLeft: 6, fontSize: 10, color: T.faint }}>расчётно</span>}
+          </div>
+          <div style={{ fontSize: 11, color: T.dim, marginTop: 4 }}>{s.trades} {tradeCountWord(s.trades)}</div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' }}>
+          {metric('Комиссии', s.fees_usd)}
+          {metric('Фандинг', s.funding_usd)}
+          {metric('Позиции', s.positions_usd)}
+          {Math.abs(flow) >= 0.005 && metric('Движение', flow)}
+        </div>
+        <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+          <div style={{ ...mono, fontSize: 13, fontWeight: 700, color: T.text }}>Депозит {fmt$(s.equity_close)} <span style={{ color: pos ? T.green : T.red }}>({sgn(s.result_usd)})</span></div>
+          <div style={{ ...mono, fontSize: 11, fontWeight: 500, color: pos ? T.green : T.red, marginTop: 3 }}>{fmtPct(s.result_pct)}</div>
+        </div>
+      </div>
+    )
+  }
   return (
     <div data-testid="deposit-day" style={{ padding: '12px 14px', background: 'rgba(255,255,255,.03)', border: `1px solid ${T.border}`, borderRadius: 11 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -935,34 +996,68 @@ function DepositSliceCard({ s }: { s: DepositSlice }) {
   )
 }
 
-function DepositCard({ period, accountId }: { period: Period; accountId: string }) {
-  const [days, setDays] = useState<DepositDay[] | null>(null)
-  const [failed, setFailed] = useState(false)
+function depositSession() {
+  try {
+    const token = localStorage.getItem('token') ?? sessionStorage.getItem('token')
+    if (!token) return ''
+    const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const { sub, iat, exp } = JSON.parse(atob(payload))
+    return sub && iat && exp * 1000 > Date.now() ? sub + ':' + iat : ''
+  } catch { return '' }
+}
+
+function readDepositCache(key: string): DepositDay[] | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || 'null')
+    const age = Date.now() - saved?.time
+    if (!(age >= 0 && age < 300000) || Math.floor(saved.time / 86400000) !== Math.floor(Date.now() / 86400000) || !Array.isArray(saved.days) || !saved.days.length) return null
+    if (!saved.days.every((d: DepositDay) => d && typeof d.day === 'string' &&
+      [d.equity_close, d.equity_open, d.result_usd, d.trades, d.deposits_usd, d.withdrawals_usd,
+        d.fees_usd, d.funding_usd, d.positions_usd].every(Number.isFinite))) return null
+    return saved.days
+  } catch { return null }
+}
+
+function useDepositHistory(accountId: string, paper: boolean, period: Period, enabled: boolean,
+  load: (p: Period) => Promise<DepositDay[]>) {
+  const session = depositSession()
+  const key = ['sis.deposit.v1', session, paper ? 'paper' : 'live', accountId, period].join(':')
+  const active = enabled && !!accountId
+  const cached = useMemo(() => active && session ? readDepositCache(key) : null, [active, session, key])
+  const [response, setResponse] = useState<{ key: string; days: DepositDay[]; failed: boolean } | null>(null)
+  useEffect(() => {
+    setResponse(null)
+    if (!active) return
+    let alive = true
+    load(period).then(days => {
+      if (!alive || session !== depositSession()) return
+      setResponse({ key, days, failed: false })
+      if (session) {
+        try {
+          sessionStorage.setItem(key, JSON.stringify({ time: Date.now(), days }))
+        } catch { /* Storage may be disabled or full. */ }
+      }
+    }).catch(() => {
+      if (alive) setResponse({ key, days: [], failed: true })
+    })
+    return () => { alive = false }
+  }, [key, session, active, period, load])
+  const current = response?.key === key ? response : null
+  return { days: current?.days ?? cached, failed: !!current?.failed, refreshing: !current && !!cached }
+}
+
+function DepositCard({ period, accountId, paper }: { period: Period; accountId: string; paper: boolean }) {
   const [expanded, setExpanded] = useState(false)
   // The expanded view has its own time filter: how results are sliced (day/week/month) over the
   // account's whole recorded history, independent of the dashboard's period tabs.
   const [group, setGroup] = useState<DepositGroup>('day')
-  const [allDays, setAllDays] = useState<DepositDay[] | null>(null)
+  const loadDays = useCallback((requestedPeriod: Period) => paper
+    ? getPaperDeposit(accountId, requestedPeriod)
+    : getDashboardDeposit(requestedPeriod, accountId), [accountId, paper])
 
-  useEffect(() => {
-    let alive = true
-    setFailed(false)
-    if (!accountId) { setDays([]); return }
-    getDashboardDeposit(period, accountId)
-      .then(d => { if (alive) setDays(d) })
-      .catch(() => { if (alive) { setDays([]); setFailed(true) } })
-    return () => { alive = false }
-  }, [period, accountId])
-
-  useEffect(() => {
-    if (!expanded || !accountId) return
-    let alive = true
-    setAllDays(null)
-    getDashboardDeposit('all', accountId)
-      .then(d => { if (alive) setAllDays(d) })
-      .catch(() => { if (alive) { setAllDays([]); setFailed(true) } })
-    return () => { alive = false }
-  }, [expanded, accountId])
+  const mini = useDepositHistory(accountId, paper, period, true, loadDays)
+  const full = useDepositHistory(accountId, paper, 'all', expanded && period !== 'all', loadDays)
+  const history = period === 'all' ? mini : full
 
   useEffect(() => {
     if (!expanded) return
@@ -971,7 +1066,7 @@ function DepositCard({ period, accountId }: { period: Period; accountId: string 
     return () => window.removeEventListener('keydown', onKey)
   }, [expanded])
 
-  const renderBody = (src: DepositDay[] | null, mode: DepositGroup) => {
+  const renderBody = ({ days: src, failed }: typeof mini, mode: DepositGroup, modalLayout = false) => {
     if (!accountId) return <NoData height={200} />
     if (src === null) return <div style={{ color: T.dim, fontSize: 12 }}>Загрузка…</div>
     if (src.length === 0) {
@@ -981,46 +1076,19 @@ function DepositCard({ period, accountId }: { period: Period; accountId: string 
         </div>
       )
     }
-    const sum = (k: keyof DepositDay) => src.reduce((s, d) => s + (d[k] as number), 0)
-    const parts: DepParts = {
-      realized_usd: sum('realized_usd'), fees_usd: sum('fees_usd'), funding_usd: sum('funding_usd'),
-      positions_usd: sum('positions_usd'), deposits_usd: sum('deposits_usd'), withdrawals_usd: sum('withdrawals_usd'),
-    }
-    const result = sum('result_usd')
-    const base = src[0].equity_open
-    const pct = returnPct(base, sum('deposits_usd'), result)
     const slices = groupDepositDays(src, mode).reverse()
     return (
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div data-testid="deposit-summary" style={{ padding: '12px 14px', background: 'linear-gradient(180deg, rgba(91,140,255,.10), rgba(91,140,255,.03))', border: `1px solid ${T.border}`, borderRadius: 11 }}>
-          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
-            <div>
-              <div title="Изменение депозита за вычетом внесённого извне (плюс выведенное)"><Lbl>Результат за период</Lbl></div>
-              <div style={{ ...mono, fontSize: 22, fontWeight: 700, marginTop: 3, color: result >= 0 ? T.green : T.red }}>{sgn(result)}</div>
-            </div>
-            <div style={{ flex: 1 }} />
-            <div style={{ textAlign: 'right' }}>
-              {pct != null && (
-                <div title="Доходность без учёта ввода и вывода, от капитала в работе" style={{ ...mono, fontSize: 12, fontWeight: 700, color: pct >= 0 ? T.green : T.red }}>
-                  {fmtPct(pct)} <span style={{ fontSize: 10, fontWeight: 600, color: T.faint }}>доходность</span>
-                </div>
-              )}
-              <div style={{ ...mono, fontSize: 11, color: T.dim, marginTop: 2 }}>{fmt$(base)} → {fmt$(src[src.length - 1].equity_close)}</div>
-            </div>
-          </div>
-          <DrawdownStrip dd={drawdownOf(src)} />
-          <div style={{ marginTop: 10 }}><PartsBar parts={parts} /></div>
-          <PartsGrid parts={parts} trades={sum('trades')} />
-        </div>
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {slices.map(s => <DepositSliceCard key={s.day} s={s} />)}
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', ...(modalLayout ? { border: `1px solid ${T.border}`, borderRadius: 10, overflow: 'auto' } : {}) }}>
+
+          {slices.map(s => <DepositSliceCard key={s.day} s={s} modalView={modalLayout} dashboardView={!modalLayout} />)}
         </div>
       </div>
     )
   }
 
   const head = (inModal: boolean) => (
-    <SHead title="Депозит" sub="без плавающего PnL · UTC"
+    <SHead title="Депозит" sub={(inModal ? history : mini).refreshing ? "Обновляется… · UTC" : "без плавающего PnL · UTC"}
       right={
         <button
           title={inModal ? 'Закрыть' : 'Развернуть'}
@@ -1040,17 +1108,17 @@ function DepositCard({ period, accountId }: { period: Period; accountId: string 
     <>
       <Card pad="16px 18px" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {head(false)}
-        {renderBody(days, 'day')}
+        {renderBody(mini, 'day')}
       </Card>
       {expanded && (
         <div
           data-testid="deposit-modal"
           onClick={() => setExpanded(false)}
-          style={{ position: 'fixed', inset: 0, zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(8,10,16,.65)', backdropFilter: 'blur(6px)', padding: 20 }}
+          style={{ position: 'fixed', inset: 0, zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(8,10,16,.65)', backdropFilter: 'blur(6px)', padding: 8 }}
         >
           <div
             onClick={e => e.stopPropagation()}
-            style={{ width: '100%', maxWidth: 860, height: '85vh', display: 'flex', flexDirection: 'column', background: T.panel, border: `1px solid ${T.borderHi}`, borderRadius: 16, boxShadow: '0 40px 80px -20px rgba(0,0,0,.7)', padding: '18px 22px', overflow: 'hidden' }}
+            style={{ width: '100%', maxWidth: 1160, height: '85vh', display: 'flex', flexDirection: 'column', background: T.panel, border: `1px solid ${T.borderHi}`, borderRadius: 16, boxShadow: '0 40px 80px -20px rgba(0,0,0,.7)', padding: '16px 18px', overflow: 'hidden' }}
           >
             {head(true)}
             <div role="tablist" aria-label="Срез по времени" style={{ display: 'inline-flex', alignSelf: 'flex-start', gap: 2, padding: 3, marginBottom: 12, background: 'rgba(255,255,255,.04)', border: `1px solid ${T.border}`, borderRadius: 9 }}>
@@ -1066,7 +1134,7 @@ function DepositCard({ period, accountId }: { period: Period; accountId: string 
                 </button>
               ))}
             </div>
-            {renderBody(allDays, group)}
+            {renderBody(history, group, true)}
           </div>
         </div>
       )}
@@ -1076,7 +1144,7 @@ function DepositCard({ period, accountId }: { period: Period; accountId: string 
 
 // ─── Open Positions card ──────────────────────────────────────────────────────
 function OpenPositionsCard({ positions, accountLabel, isMobile = false }: { positions: Position[]; accountLabel: string; isMobile?: boolean }) {
-  const totalPnl = positions.reduce((s, p) => s + parseFloat(p.unrealisedPnl || '0'), 0)
+  const totalPnl = positions.reduce((s, p) => s + parseFloat(p.unrealisedPnl), 0)
   const colsFull = 'minmax(0,1fr) 48px 72px 72px 72px 80px'
   const colsMob  = 'minmax(0,1fr) 36px 74px'
   const cols = isMobile ? colsMob : colsFull
@@ -1087,10 +1155,10 @@ function OpenPositionsCard({ positions, accountLabel, isMobile = false }: { posi
         <span style={{ fontSize: 10, color: T.dim }}>{positions.length} · {accountLabel}</span>
         <div style={{ flex: 1 }} />
         {positions.length > 0 && (
-          <Pill c={totalPnl >= 0 ? T.green : T.red}
-            bg={totalPnl >= 0 ? T.greenSoft : T.redSoft}
-            bd={totalPnl >= 0 ? T.greenBd : T.redBd}>
-            {totalPnl >= 0 ? '+' : ''}{fmt$(totalPnl)}
+          <Pill c={!Number.isFinite(totalPnl) ? T.dim : totalPnl >= 0 ? T.green : T.red}
+            bg={!Number.isFinite(totalPnl) ? 'rgba(255,255,255,.04)' : totalPnl >= 0 ? T.greenSoft : T.redSoft}
+            bd={!Number.isFinite(totalPnl) ? T.border : totalPnl >= 0 ? T.greenBd : T.redBd}>
+            {Number.isFinite(totalPnl) ? `${totalPnl >= 0 ? '+' : ''}${fmt$(totalPnl)}` : '—'}
           </Pill>
         )}
       </div>
@@ -1116,7 +1184,8 @@ function OpenPositionsCard({ positions, accountLabel, isMobile = false }: { posi
           </div>
           {positions.slice(0, 10).map((p, i) => {
             const isLong = p.side === 'Buy'
-            const pnl = parseFloat(p.unrealisedPnl || '0')
+            const pnl = parseFloat(p.unrealisedPnl)
+            const hasPnl = Number.isFinite(pnl)
             return (
               <div key={i} style={{
                 display: 'grid', gridTemplateColumns: cols,
@@ -1139,9 +1208,9 @@ function OpenPositionsCard({ positions, accountLabel, isMobile = false }: { posi
                 </div>
                 {!isMobile && <div style={{ ...mono, fontSize: 11, color: T.body, textAlign: 'right' }}>{fmt$(p.sizeUsdt, 0)}</div>}
                 {!isMobile && <div style={{ ...mono, fontSize: 11, color: T.body, textAlign: 'right' }}>{fmtPrice(parseFloat(p.entryPrice || '0'))}</div>}
-                {!isMobile && <div style={{ ...mono, fontSize: 11, color: T.text, textAlign: 'right', fontWeight: 600 }}>{fmtPrice(parseFloat(p.markPrice || '0'))}</div>}
+                {!isMobile && <div style={{ ...mono, fontSize: 11, color: T.text, textAlign: 'right', fontWeight: 600 }}>{p.markPrice ? fmtPrice(parseFloat(p.markPrice)) : '—'}</div>}
                 <div style={{ textAlign: 'right' }}>
-                  <div style={{ ...mono, fontSize: isMobile ? 11 : 12, fontWeight: 700, color: pnl >= 0 ? T.green : T.red }}>{pnl >= 0 ? '+' : ''}{fmt$(pnl)}</div>
+                  <div style={{ ...mono, fontSize: isMobile ? 11 : 12, fontWeight: 700, color: hasPnl ? (pnl >= 0 ? T.green : T.red) : T.dim }}>{hasPnl ? `${pnl >= 0 ? '+' : ''}${fmt$(pnl)}` : '—'}</div>
                   <div style={{ ...mono, fontSize: 10, color: pnl >= 0 ? T.green : T.red, marginTop: 1 }}>
                     {p.unrealisedPnlPct ? (parseFloat(p.unrealisedPnlPct) >= 0 ? '+' : '') + parseFloat(p.unrealisedPnlPct).toFixed(2) + '%' : ''}
                   </div>
@@ -1329,14 +1398,21 @@ function RiskBanner({ accounts }: { accounts: ExchangeAccount[] }) {
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 export function DashboardPage() {
+  const { selectedAccountId, selectedPaperId, liveEquity, equityPending, liveEquityChange } = useSelectedAccount()
+  return <DashboardContent key={selectedPaperId ? 'paper:' + selectedPaperId : 'live:' + selectedAccountId}
+    selectedAccountId={selectedPaperId ? '' : selectedAccountId} selectedPaperId={selectedPaperId} equityPending={equityPending} liveEquity={liveEquity} liveEquityChange={liveEquityChange} />
+}
+
+function DashboardContent({ selectedAccountId, selectedPaperId, equityPending, liveEquity, liveEquityChange }: { equityPending: boolean; selectedAccountId: string; selectedPaperId: string; liveEquity: number | null; liveEquityChange: { usd: number; pct: number } | null }) {
   const navigate = useNavigate()
-  const { selectedAccountId } = useSelectedAccount()
   const isMobile = useIsMobile()
   const [period, setPeriod] = useState<Period>('30d')
   const [animKey, setAnimKey] = useState(0)
   const [data, setData] = useState<DashboardData | null>(null)
+  const [paperLabel, setPaperLabel] = useState('')
   const [equity, setEquity] = useState<number | null>(null)
-  const [equityChange, setEquityChange] = useState<{ usd: number; pct: number } | null>(null)
+  const displayedEquity = selectedPaperId ? equity : liveEquity
+  const equityChange = liveEquityChange
   const [positions, setPositions] = useState<Position[]>([])
   const [accounts, setAccounts] = useState<ExchangeAccount[]>([])
   const [loading, setLoading] = useState(true)
@@ -1345,6 +1421,15 @@ export function DashboardPage() {
 
   const loadDash = useCallback(async (p: Period) => {
     try {
+      if (selectedPaperId) {
+        const paper = await getPaperDashboard(selectedPaperId, p)
+        setData(paper.data)
+        setEquity(paper.equity)
+        setPositions(paper.positions)
+        setPaperLabel(paper.label)
+        setError(null)
+        return
+      }
       const d = await getDashboard(p, selectedAccountId || undefined)
       // Guard: if the server returned HTML or an unexpected shape, don't crash
       if (!d || typeof d !== 'object' || !d.stats || !Array.isArray(d.daily_pnl)) {
@@ -1356,21 +1441,12 @@ export function DashboardPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка загрузки')
     }
-  }, [selectedAccountId])
+  }, [selectedAccountId, selectedPaperId])
 
   const loadAccount = useCallback(async (id: string) => {
     if (!id) return
     try {
-      const [balRes, posRes] = await Promise.all([
-        getAccountBalance(id),
-        getAccountPositions(id),
-      ])
-      if (balRes.ok && balRes.equity != null) {
-        setEquity(balRes.equity)
-        if (balRes.equity_change_usd != null && balRes.equity_change_percent != null) {
-          setEquityChange({ usd: balRes.equity_change_usd, pct: balRes.equity_change_percent })
-        }
-      }
+      const posRes = await getAccountPositions(id)
       if (posRes.ok && posRes.positions) {
         setPositions(posRes.positions.filter(p => parseFloat(p.size || '0') > 0).map(withComputedFields))
       }
@@ -1381,7 +1457,7 @@ export function DashboardPage() {
     setLoading(true)
     Promise.all([
       loadDash(period),
-      listAccounts().then(a => {
+      selectedPaperId ? Promise.resolve() : listAccounts().then(a => {
         if (a.length === 0) { /* welcome modal disabled — see /quick-start */ }
         setAccounts(a.filter(x => x.is_active))
       }).catch(() => {}),
@@ -1451,10 +1527,10 @@ export function DashboardPage() {
   }
 
   const selectedAcc = accounts.find(a => a.id === selectedAccountId)
-  const accLabel = selectedAcc ? selectedAcc.label : 'Аккаунт не выбран'
+  const accLabel = paperLabel || selectedAcc?.label || 'Аккаунт не выбран'
 
   return (
-    <div style={{ color: T.body }}>
+    <div className="sis-dashboard" style={{ color: T.body }}>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: isMobile ? 14 : 20, flexWrap: 'wrap' }}>
         <div>
@@ -1521,7 +1597,7 @@ export function DashboardPage() {
           {isMobile ? (
             /* ── Mobile layout: single column ── */
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <HeroCard data={data} period={period} equity={equity} equityChange={equityChange} isMobile />
+              <HeroCard data={data} period={period} equity={displayedEquity} equityPending={equityPending && !selectedPaperId} equityChange={equityChange} isMobile />
               <RecentTradesCard data={data} period={period} isMobile />
               <PnLCurveCard data={data} period={period} />
               <OpenPositionsCard positions={positions} accountLabel={accLabel} isMobile />
@@ -1534,7 +1610,7 @@ export function DashboardPage() {
             <>
               <div style={{ display: 'grid', gridTemplateColumns: '7fr 3fr', gap: 14, marginBottom: 18, alignItems: 'stretch' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                  <HeroCard data={data} period={period} equity={equity} equityChange={equityChange} />
+                  <HeroCard data={data} period={period} equity={displayedEquity} equityPending={equityPending && !selectedPaperId} equityChange={equityChange} />
                   <DailyStatsStrip data={data} />
                 </div>
                 <RecentTradesCard data={data} period={period} />
@@ -1542,7 +1618,7 @@ export function DashboardPage() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gridAutoRows: '360px', gap: 14, marginBottom: 18 }}>
                 <PnLCurveCard data={data} period={period} />
                 <DailyBarsCard data={data} />
-                <DepositCard period={period} accountId={selectedAccountId || ''} />
+                <DepositCard period={period} accountId={selectedPaperId || selectedAccountId} paper={!!selectedPaperId} />
                 <OpenPositionsCard positions={positions} accountLabel={accLabel} />
                 <AssetAllocationCard positions={positions} />
                 <BotsCard data={data} period={period} />
@@ -1554,6 +1630,7 @@ export function DashboardPage() {
 
       <style>{`
         @keyframes spin { to { transform: rotate(360deg); } }
+        main:has(.sis-dashboard) { background-color: #182132; }
         @keyframes dashFadeIn {
           from { opacity: 0; transform: translateY(12px); }
           to   { opacity: 1; transform: translateY(0); }

@@ -25,6 +25,7 @@ type ClosedPnlSyncer struct {
 	// On first run we look back 90 seconds (matching the ticker interval + buffer).
 	lastSync map[string]time.Time
 	running  map[string]context.CancelFunc
+	reasonProgress structureReasonProgress
 }
 
 func NewClosedPnlSyncer(pool *pgxpool.Pool, encKey string) *ClosedPnlSyncer {
@@ -179,16 +180,17 @@ func (s *ClosedPnlSyncer) fetchAndProcess(ctx context.Context, a closedPnlAccoun
 	// We only consider items that are at least 30s old to let PATH 1 write first.
 	cutoff := time.Now().Add(-30 * time.Second)
 	newest := since
+	complete := true
 
 	for _, category := range []string{"linear", "inverse"} {
 		pnls, err := ex.FetchRecentClosedPnl(ctx, category, since)
 		if err != nil {
 			log.Printf("closed_pnl_syncer account=%s category=%s: %v", a.id, category, err)
-			continue
+			complete = false
 		}
 		for _, p := range pnls {
-			ms, _ := strconv.ParseInt(p.CreatedTime, 10, 64)
-			closeTime := time.UnixMilli(ms)
+			closeTime, ok := closedPnlTime(p, a.exchange)
+			if !ok { continue }
 			if closeTime.After(cutoff) {
 				continue // too recent — wait for strategy recorder
 			}
@@ -197,6 +199,15 @@ func (s *ClosedPnlSyncer) fetchAndProcess(ctx context.Context, a closedPnlAccoun
 			}
 			s.processClosedPnl(ctx, a, creds, ex, p, closeTime)
 		}
+	}
+	if n, err := s.attributeStructureClosedPnl(ctx, a); err != nil {
+		log.Printf("closed_pnl_syncer account=%s: attribute structure P&L: %v", a.id, err)
+	} else if n > 0 {
+		log.Printf("closed_pnl_syncer account=%s: attributed %d structure closes to their bots", a.id, n)
+	}
+	s.resolveStructureCloseReasons(ctx, a, creds, trader.FetchBybitCloseReason)
+	if !complete {
+		return since
 	}
 	return newest
 }
@@ -308,8 +319,8 @@ func (s *ClosedPnlSyncer) reconcileMissingTradeHistory(ctx context.Context, a cl
 				if p.Side != wantSide || used[p.OrderId] {
 					continue
 				}
-				ms, _ := strconv.ParseInt(p.CreatedTime, 10, 64)
-				closeTime := time.UnixMilli(ms)
+				closeTime, ok := closedPnlTime(*p, a.exchange)
+				if !ok { continue }
 				delta := closeTime.Sub(g.endedAt)
 				if delta < 0 {
 					delta = -delta
@@ -380,7 +391,7 @@ func (s *ClosedPnlSyncer) writeGapTradeHistory(ctx context.Context, a closedPnlA
 		stratID8 = stratID8[:8]
 	}
 	fees, funding := strategy.FeesAndFundingInRange(ctx, s.pool, a.id, g.symbol, stratID8, g.startedAt, g.endedAt)
-	netPnl := grossPnl - fees
+	grossPnl, netPnl := trader.ClosedPnlAmounts(*p, a.exchange == "bybit", fees, funding)
 	pnlPct := 0.0
 	if totalUSDT > 0 {
 		pnlPct = grossPnl / totalUSDT * 100
@@ -594,6 +605,9 @@ func (s *ClosedPnlSyncer) processClosedPnl(ctx context.Context, a closedPnlAccou
 	).Scan(&funding)
 
 	netPnl := grossPnl - fees - funding
+	if a.exchange == "bybit" {
+		grossPnl, netPnl = trader.ClosedPnlAmounts(p, true, fees, funding)
+	}
 	volumeUSDT := qty * avgEntry
 
 	oid := p.OrderId

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { listExecutions } from '../../api/trader'
 import type { TraderExecution } from '../../types'
 
-interface Props { accountId?: string; symbol?: string }
+interface Props { accountId?: string; symbol?: string; snapshot?: TraderExecution[] }
 
 function cycleFromLinkId(linkId: string | null | undefined): string | null {
   if (!linkId) return null
@@ -22,20 +22,22 @@ function labelFromLinkId(linkId: string | null | undefined): string {
   return '—'
 }
 
-export function HistoryTable({ accountId, symbol }: Props) {
-  const [execs, setExecs] = useState<TraderExecution[]>([])
+export function HistoryTable({ accountId, symbol, snapshot }: Props) {
+  const [remoteExecs, setExecs] = useState<TraderExecution[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
+    if (snapshot) return
     setLoading(true)
     listExecutions({ account_id: accountId, type: 'Trade', symbol, page, limit: 50 })
       .then(r => { setExecs(r.executions); setTotal(r.total) })
       .finally(() => setLoading(false))
-  }, [accountId, symbol, page])
+  }, [accountId, symbol, page, snapshot])
 
-  if (loading) return <div className="flex items-center justify-center h-full text-gray-500 dark:text-gray-400 text-sm"><span className="animate-pulse">Загрузка...</span></div>
+  const execs = snapshot?.filter(row => row.symbol === symbol || !symbol) ?? remoteExecs
+  if (loading && !snapshot) return <div className="flex items-center justify-center h-full text-gray-500 dark:text-gray-400 text-sm"><span className="animate-pulse">Загрузка...</span></div>
   if (!execs.length) return <div className="flex flex-col items-center justify-center h-full text-gray-500 dark:text-gray-400 gap-2"><span className="text-2xl opacity-30">📭</span><p className="text-sm">История пуста</p></div>
 
   return (

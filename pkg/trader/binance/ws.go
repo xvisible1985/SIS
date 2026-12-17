@@ -253,7 +253,7 @@ func truncateForLog(data []byte) string {
 // conn until ctx is cancelled or conn closes — the Binance counterpart of
 // pkg/trader.RunPositionStream (Bybit), matching its exact wire contract to the
 // frontend so usePositionsWs.ts needs no exchange-specific branching.
-func RunPositionStream(ctx context.Context, conn *websocket.Conn, creds trader.Credentials, accountName string, broadcastCh <-chan any) {
+func RunPositionStream(ctx context.Context, conn *websocket.Conn, creds trader.Credentials, accountName string, broadcastCh <-chan any, refreshWallet ...bool) {
 	// Mirror connection-lifecycle events to the server console, not just logMsg's
 	// frontend-only WS log panel (w.send) — this exact gap (listenKey/dial
 	// failure/connect-success being invisible server-side) is why the legacy-URL bug
@@ -338,8 +338,24 @@ func RunPositionStream(ctx context.Context, conn *websocket.Conn, creds trader.C
 		}
 	}()
 
+	var walletTicks <-chan time.Time
+	if len(refreshWallet) > 0 && refreshWallet[0] {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		walletTicks = ticker.C
+	}
 	for {
 		select {
+		case <-walletTicks:
+			// Exchange wallet events do not necessarily reflect unrealised P&L changes.
+			go func() {
+				walletCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				eq, available, err := e.GetWalletBalance(walletCtx)
+				if err == nil && eq >= 0 {
+					w.send(map[string]any{"type": "wallet", "equity": eq, "availableBalance": available})
+				}
+			}()
 		case <-ctx.Done():
 			return
 

@@ -1,4 +1,6 @@
-import { useState, useEffect, useMemo, useCallback, type CSSProperties } from 'react'
+import { apiClient } from '../api/client'
+import type { PaperAccount } from '../components/PaperAccounts'
+import { useRef, useState, useEffect, useMemo, useCallback, type CSSProperties } from 'react'
 import {
   listAccounts, createAccount, deleteAccount,
   verifyAccount, getAccountBalance, toggleAccountActive, patchAccountRiskSettings, isServerUnavailable,
@@ -226,19 +228,23 @@ function LogLine({ t, m, c, code }: { t: string; m: string; c: string; code: str
 }
 
 /* ─── KeyCard ────────────────────────────────────────────────────────────── */
+type AccountListItem =
+  | { kind: 'real'; account: ExchangeAccount }
+  | { kind: 'paper'; account: PaperAccount }
+
 interface KeyCardProps {
-  acc: ExchangeAccount
+  item: AccountListItem
   balance: BalanceResult | null
   verify: VerifyResult | null
   latency: number | null
   expanded: boolean
   testing: boolean
   onToggle: () => void
-  onTest: () => void
-  onDelete: () => void
-  onRotate: () => void
-  onPause: () => void
-  onSaveRisk: (values: RiskSettingsInput) => Promise<void>
+  onTest?: () => void
+  onDelete?: () => void
+  onRotate?: () => void
+  onPause?: () => void
+  onSaveRisk?: (values: RiskSettingsInput) => Promise<void>
 }
 
 /* ─── RiskSettingsSection ────────────────────────────────────────────────── */
@@ -405,26 +411,30 @@ function RiskSettingsSection({ acc, onSave }: { acc: ExchangeAccount; onSave: (v
   )
 }
 
-function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, onTest, onDelete, onRotate, onPause, onSaveRisk }: KeyCardProps) {
+function KeyCard({ item, balance, verify, latency, expanded, testing, onToggle, onTest, onDelete, onRotate, onPause, onSaveRisk }: KeyCardProps) {
+  const acc = item.account
+  const paper = item.kind === 'paper' ? item.account : null
   const [tab, setTab] = useState<'activity' | 'audit' | 'bots'>('activity')
-  const status = getStatus(acc, verify ?? undefined)
+  const status = item.kind === 'real' ? getStatus(item.account, verify ?? undefined) : 'active'
   const isErr  = status === 'error'
   const isExp  = status === 'expiring'
   const equity = balance?.ok ? balance.equity : null
   const serverDown = isServerUnavailable(balance)
-  const ip =verify?.ips?.join(', ') ?? null
+  const ip = (Array.isArray(verify?.ips) ? verify.ips : []).filter(value => typeof value === "string" && value.trim() && value.trim() !== '*')
+  const ipCountLabel = ip?.length ? `${ip.length} IP в whitelist` : null
 
   const perms = {
     futures:  verify ? !!verify.permissions?.ContractTrade?.length || !!verify.permissions?.Derivatives?.length : false,
     withdraw: verify ? !!verify.permissions?.Wallet?.some(v => v.toLowerCase().includes('withdraw')) : false,
   }
 
-  const expiresStr = fmtDate(acc.expires_at)
-  const createdStr = fmtDate(acc.created_at)
-  const expiringDays = daysLeft(acc.expires_at)
+  const expiresAt = item.kind === 'real' ? item.account.expires_at : undefined
+  const expiresStr = fmtDate(expiresAt)
+  const createdStr = fmtDate(item.kind === 'real' ? item.account.created_at : undefined)
+  const expiringDays = daysLeft(expiresAt)
 
   return (
-    <div style={{
+    <div role="listitem" style={{
       background: expanded ? 'linear-gradient(180deg, rgba(91,140,255,.05) 0%, rgba(255,255,255,.02) 100%)' : T.card,
       border: `1px solid ${expanded ? T.borderActv : isErr ? T.redBd : T.border}`,
       borderRadius: 14, overflow: 'hidden',
@@ -444,16 +454,17 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
               background: 'rgba(255,255,255,.04)', border: `1px solid ${T.border}`, borderRadius: 6, fontWeight: 500,
             }}>
               {EXCHANGES[acc.exchange.toLowerCase()]?.name ?? acc.exchange}
+              {paper && ' · Виртуальный'}
             </span>
             <StatusPill status={status} />
           </div>
-          <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 14, color: T.dim, fontSize: 12, flexWrap: 'wrap' }}>
+          {!paper && <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 14, color: T.dim, fontSize: 12, flexWrap: 'wrap' }}>
             <span style={{ ...mono, color: T.body }}>•••• •••• •••• ••••</span>
-            {ip ? (
+            {ipCountLabel ? (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <IcGlobe s={11} c={T.faint} /> {ip}
+                <IcGlobe s={11} c={T.faint} /> {ipCountLabel}
               </span>
-            ) : verify ? (
+            ) : verify?.ok && acc.exchange.toLowerCase() !== 'binance' ? (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: T.orange }}>
                 <IcAlert s={11} c={T.orange} /> без IP-whitelist
               </span>
@@ -461,7 +472,7 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <IcClock s={11} c={T.faint} /> {createdStr}
             </span>
-          </div>
+          </div>}
           {verify && (
             <div style={{ marginTop: 7, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               {([
@@ -491,7 +502,7 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: 10, color: T.dim, textTransform: 'uppercase', letterSpacing: 1, fontWeight: 600 }}>Equity</div>
+            <div style={{ fontSize: 10, color: T.dim, textTransform: 'uppercase', letterSpacing: 1, fontWeight: 600 }}>{paper ? 'Баланс' : 'Equity'}</div>
             {serverDown ? (
               <div style={{ fontSize: 12, fontWeight: 600, color: T.orange }} title="Не удаётся связаться с биржей через наш сервер. Это не ошибка вашего ключа — данные появятся, когда связь восстановится.">
                 Сервер недоступен
@@ -531,6 +542,7 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
       {/* expanded body */}
       {expanded && (
         <div className="fadein" style={{ padding: '4px 16px 16px', borderTop: `1px solid ${T.border}` }}>
+          {!paper && <>
           {/* permissions */}
           <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 10, color: T.dim, textTransform: 'uppercase', letterSpacing: 1.2, fontWeight: 600 }}>Права</span>
@@ -543,7 +555,7 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
                 </span>
               </>
             ) : (
-              <span style={{ fontSize: 12, color: T.dim }}>Нажмите «Тест подключения» для загрузки прав</span>
+              <span style={{ fontSize: 12, color: T.dim }}>{testing ? 'Загружаем права…' : 'Нажмите «Тест подключения» для загрузки прав'}</span>
             )}
           </div>
 
@@ -553,16 +565,47 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
             display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
             gap: 1, background: T.border, border: `1px solid ${T.border}`, borderRadius: 10, overflow: 'hidden',
           }}>
-            <Detail label="API key"      mono value="•••• •••• •••• ••••"    extra={<IcCopy s={12} c={T.dim} />} />
-            <Detail label="API secret"   mono value="•••• •••• •••• ••••"    extra={<IcEyeOff s={12} c={T.dim} />} />
             <Detail label="Создан"            value={createdStr} />
             <Detail label="Истекает"          value={expiresStr} accent={isExp ? T.orange : T.body} />
-            <Detail label="Латентность"  mono  value={latency != null ? `${latency} ms` : '—'} accent={latency && latency > 300 ? T.orange : T.body} />
-            <Detail label="IP whitelist" mono  value={ip ?? (verify ? 'не настроен' : '—')} accent={ip ? T.body : (verify ? T.orange : T.dim)} />
-            <Detail label="Прокси"       mono  value={verify?.proxy_host || 'прямое соединение'} accent={verify?.proxy_host ? T.body : T.dim} />
+            <Detail label="Прокси"       mono  value={testing ? 'Загрузка…' : verify?.proxy_host || (verify?.ok ? 'прямое соединение' : '—')} accent={verify?.proxy_host ? T.body : T.dim} />
           </div>
 
-          <RiskSettingsSection acc={acc} onSave={onSaveRisk} />
+          <div style={{
+            marginTop: 10, padding: '12px 14px', background: T.panel,
+            border: `1px solid ${T.border}`, borderRadius: 10,
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: ip?.length ? 10 : 0 }}>
+              <IcGlobe s={13} c={ip?.length ? T.green : T.dim} w={2} />
+              <span style={{ fontSize: 10, color: T.dim, textTransform: 'uppercase', letterSpacing: 1.2, fontWeight: 600 }}>
+                IP whitelist прокси
+              </span>
+              <span style={{ marginLeft: 'auto', fontSize: 10, color: T.dim }}>
+                {testing ? 'Загрузка…' : verify?.ips?.includes('*') ? 'Без ограничений' : ip?.length ? `${ip.length} IP` : verify?.ok ? acc.exchange.toLowerCase() === 'binance' ? 'список недоступен' : 'список пуст' : 'нажмите «Тест подключения»'}
+              </span>
+            </div>
+            {ip?.length ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
+                {ip.map((address, index) => (
+                  <span key={`${address}-${index}`} style={{
+                    display: 'inline-flex', alignItems: 'center', padding: '5px 8px',
+                    border: `1px solid ${T.border}`, borderRadius: 7, background: 'rgba(255,255,255,.025)',
+                    color: T.body, fontSize: 11, lineHeight: 1.4, fontFamily: "'JetBrains Mono', monospace",
+                    overflowWrap: 'anywhere',
+                  }}>{address}</span>
+                ))}
+              </div>
+            ) : verify?.ok && !verify.ips?.includes('*') ? (
+              <div style={{ fontSize: 11, color: T.orange }}>{acc.exchange.toLowerCase() === 'binance' ? 'Binance не передаёт список IP. Проверьте его в настройках ключа на бирже.' : 'Биржа не вернула IP-адреса в ответе проверки.'}</div>
+            ) : null}
+          </div>
+
+          {item.kind === 'real' && onSaveRisk && <RiskSettingsSection acc={item.account} onSave={onSaveRisk} />}
+          </>}
+          {paper && (
+            <div style={{ marginTop: 14, border: `1px solid ${T.border}`, borderRadius: 10, overflow: 'hidden' }}>
+              <Detail label="Стартовый депозит" value={fmt$(paper.initial_balance)} mono />
+            </div>
+          )}
 
           {/* error block */}
           {isErr && (
@@ -597,14 +640,14 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
               display: 'flex', gap: 2, padding: 3, background: 'rgba(0,0,0,.25)',
               border: `1px solid ${T.border}`, borderRadius: 8, width: 'fit-content',
             }}>
-              {(['activity', 'audit', 'bots'] as const).map(t => (
+              {(['activity', 'audit', 'bots'] as const).filter(t => !paper || t !== 'audit').map(t => (
                 <button key={t} onClick={() => setTab(t)} style={{
                   padding: '6px 12px',
                   background: tab === t ? 'rgba(123,140,255,.18)' : 'transparent',
                   color: tab === t ? T.text : T.dim,
                   border: 0, borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
                 }}>
-                  {t === 'activity' ? 'Активность' : t === 'audit' ? 'Аудит ключа' : 'Боты · 0'}
+                  {t === 'activity' ? 'Активность' : t === 'audit' ? 'Аудит ключа' : `Боты · ${paper?.bot_name ? 1 : 0}`}
                 </button>
               ))}
             </div>
@@ -614,11 +657,13 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
                 marginTop: 10, background: 'rgba(0,0,0,.25)', border: `1px solid ${T.border}`, borderRadius: 8,
                 padding: '8px 10px', ...mono, fontSize: 11, display: 'flex', flexDirection: 'column', gap: 4,
               }}>
+                {paper ? <span style={{ color: T.dim }}>Журнал доступен в терминале.</span> : <>
                 <LogLine t="14:42:08" m="GET /v5/account/wallet-balance"   c={T.green} code="200 · 84ms" />
                 <LogLine t="14:42:03" m="POST /v5/order/create · BNBUSDT"  c={T.green} code="200 · 121ms" />
                 <LogLine t="14:41:42" m="GET /v5/position/list"            c={T.green} code="200 · 76ms" />
                 <LogLine t="14:41:31" m="GET /v5/market/tickers · BTC"     c={T.green} code="200 · 62ms" />
                 <LogLine t="14:40:55" m="GET /v5/account/wallet-balance"   c={T.green} code="200 · 91ms" />
+                </>}
               </div>
             )}
 
@@ -685,28 +730,6 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
                       )
                     })}
 
-                    {/* IP whitelist */}
-                    <div style={{
-                      padding: '10px 12px',
-                      background: ip ? 'rgba(65,210,139,.04)' : 'rgba(247,166,0,.06)',
-                      border: `1px solid ${ip ? T.greenBd : T.orangeBd}`, borderRadius: 10,
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <IcGlobe s={14} c={ip ? T.green : T.orange} w={2} />
-                        <span style={{ fontSize: 12, fontWeight: 600, color: ip ? T.text : T.orange }}>IP-whitelist</span>
-                        <span style={{
-                          marginLeft: 'auto', fontSize: 10, fontWeight: 700,
-                          color: ip ? T.green : T.orange,
-                        }}>{ip ? 'настроен' : 'не настроен'}</span>
-                      </div>
-                      {ip
-                        ? <div style={{ marginTop: 5, ...mono, fontSize: 11, color: T.body }}>{ip}</div>
-                        : <div style={{ marginTop: 4, fontSize: 11, color: T.dim, lineHeight: 1.5 }}>
-                            Рекомендуем добавить 185.94.32.0/24 — снижает риск несанкционированного использования
-                          </div>
-                      }
-                    </div>
-
                     {/* raw permissions from exchange */}
                     {verify.permissions && Object.keys(verify.permissions).length > 0 && (
                       <div style={{
@@ -757,14 +780,14 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
                   background: 'rgba(0,0,0,.2)', border: `1px dashed ${T.border}`, borderRadius: 8,
                   color: T.dim, fontSize: 12,
                 }}>
-                  К ключу не привязан ни один бот.
+                  {paper?.bot_name || 'К аккаунту не привязан ни один бот.'}
                 </div>
               </div>
             )}
           </div>
 
           {/* actions */}
-          <div style={{ marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {!paper && <div style={{ marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button onClick={onTest} disabled={testing} style={{
               display: 'inline-flex', alignItems: 'center', gap: 6,
               padding: '8px 14px 8px 11px',
@@ -786,7 +809,7 @@ function KeyCard({ acc, balance, verify, latency, expanded, testing, onToggle, o
               : <KeyRowAction Ic={IcPause} label="Приостановить" onClick={onPause} />
             }
             <KeyRowAction Ic={IcTrash} label="Удалить" danger onClick={onDelete} />
-          </div>
+          </div>}
         </div>
       )}
     </div>
@@ -817,12 +840,49 @@ const fieldInput: CSSProperties = {
   fontSize: 13, fontFamily: 'inherit', outline: 'none', colorScheme: 'dark',
 }
 
+function SaveAccountButton({ disabled, onClick, children }: { disabled: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button type="button" disabled={disabled} onClick={onClick} style={{
+      flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 0',
+      background: disabled ? 'rgba(255,255,255,.04)' : 'linear-gradient(180deg, #4a7dff 0%, #3a67e6 100%)',
+      color: disabled ? T.faint : '#fff',
+      border: disabled ? `1px solid ${T.border}` : 0, borderRadius: 8, fontSize: 12, fontWeight: 700,
+      cursor: disabled ? 'not-allowed' : 'pointer', fontFamily: 'inherit',
+      boxShadow: disabled ? 'none' : '0 6px 16px -8px rgba(74,125,255,.6)',
+    }}>
+      {children}
+    </button>
+  )
+}
+
 /* ─── AddKeyPanel ─────────────────────────────────────────────────────────── */
-function AddKeyPanel({ onSubmit }: {
+function AddKeyPanel({ onSubmit, onPaperCreated }: {
+  onPaperCreated: (account: PaperAccount) => void
   onSubmit: (data: { exchange: string; label: string; apiKey: string; secret: string; ip: string }) => Promise<void>
 }) {
-  const [exchange, setExchange]     = useState('bybit')
+  const [mode, setMode] = useState<'real' | 'paper'>('real')
+  const [deposit, setDeposit] = useState('1000')
+  const [paperError, setPaperError] = useState('')
   const [label, setLabel]           = useState('')
+  const amount = Number(deposit)
+  const canCreatePaper = label.trim().length > 0 && label.trim().length <= 80 && amount >= 1 && amount <= 100000000
+  async function createPaper() {
+    if (!canCreatePaper || saving) return
+    setSaving(true)
+    setPaperError('')
+    try {
+      const { data } = await apiClient.post<PaperAccount>('/paper-accounts', {
+        exchange, label: label.trim(), initial_balance: amount,
+      })
+      onPaperCreated(data)
+    } catch (error) {
+      setPaperError(error instanceof Error ? error.message : 'Не удалось создать аккаунт')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const [exchange, setExchange]     = useState('bybit')
   const [apiKey, setApiKey]         = useState('')
   const [secret, setSecret]         = useState('')
   const [showSecret, setShowSecret] = useState(false)
@@ -893,13 +953,23 @@ function AddKeyPanel({ onSubmit }: {
           <IcPlus s={14} w={2.4} />
         </div>
         <div style={{ flex: 1 }}>
-          <div style={{ ...grotesk, fontSize: 14, fontWeight: 700, color: T.text }}>Подключить новый ключ</div>
-          <div style={{ fontSize: 11, color: T.dim, marginTop: 1 }}>уже создали ключ на бирже? добавьте его сюда</div>
+          <div style={{ ...grotesk, fontSize: 14, fontWeight: 700, color: T.text }}>Создать аккаунт</div>
+          <div style={{ fontSize: 11, color: T.dim, marginTop: 1 }}>{mode === 'real' ? 'Подключение к бирже через API-ключ' : 'Симуляция торговли на рыночных котировках'}</div>
         </div>
       </div>
 
       {/* form */}
       <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div role="group" aria-label="Тип аккаунта" className="grid grid-cols-2 gap-2">
+          {(['real', 'paper'] as const).map(option => (
+            <button key={option} type="button" aria-pressed={mode === option}
+              disabled={saving || testState === 'testing'}
+              onClick={() => { setMode(option); setPaperError('') }}
+              className={mode === option ? 'rounded-md bg-blue-600 px-3 py-2 text-sm text-white' : 'rounded-md border border-white/10 px-3 py-2 text-sm text-slate-300'}>
+              {option === 'real' ? 'Реальный' : 'Виртуальный'}
+            </button>
+          ))}
+        </div>
         {/* Step 1 — exchange */}
         <Step n={1} title="Биржа">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
@@ -932,6 +1002,19 @@ function AddKeyPanel({ onSubmit }: {
           />
         </Step>
 
+        {mode === 'paper' ? (
+          <>
+            <Step n={3} title="Стартовый депозит">
+              <input aria-label="Стартовый депозит, USDT" type="number" min={1} max={100000000}
+                step={0.01} value={deposit} onChange={e => setDeposit(e.target.value)} style={fieldInput} />
+              <div className="mt-1 text-xs text-slate-400">USDT</div>
+            </Step>
+            {paperError && <p role="alert" className="text-sm text-red-300">{paperError}</p>}
+            <SaveAccountButton onClick={createPaper} disabled={saving || !canCreatePaper}>
+              {saving ? 'Сохранение…' : 'Создать виртуальный аккаунт'}
+            </SaveAccountButton>
+          </>
+        ) : <>
         {/* Step 3 — key + secret */}
         <Step n={3} title="Ключ и секрет">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -1003,17 +1086,9 @@ function AddKeyPanel({ onSubmit }: {
               <div style={{ fontSize: 11, color: T.red, paddingLeft: 2 }}>{testMsg}</div>
             )}
           </div>
-          <button disabled={testState !== 'ok' || saving} onClick={handleSubmit} style={{
-            flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 0',
-            background: testState === 'ok' ? 'linear-gradient(180deg, #4a7dff 0%, #3a67e6 100%)' : 'rgba(255,255,255,.04)',
-            color: testState === 'ok' ? '#fff' : T.faint,
-            border: testState === 'ok' ? 0 : `1px solid ${T.border}`,
-            borderRadius: 8, fontSize: 12, fontWeight: 700,
-            cursor: testState === 'ok' ? 'pointer' : 'not-allowed', fontFamily: 'inherit',
-            boxShadow: testState === 'ok' ? '0 6px 16px -8px rgba(74,125,255,.6)' : 'none',
-          }}>
+          <SaveAccountButton onClick={handleSubmit} disabled={testState !== 'ok' || saving}>
             {saving ? 'Сохранение…' : 'Сохранить ключ'}
-          </button>
+          </SaveAccountButton>
         </div>
 
         {/* collapsible guide */}
@@ -1038,6 +1113,7 @@ function AddKeyPanel({ onSubmit }: {
             </div>
           )}
         </div>
+        </>}
       </div>
     </div>
   )
@@ -1120,10 +1196,10 @@ function EmptyState({ onAddKey }: { onAddKey: () => void }) {
       </div>
       <div>
         <h2 style={{ margin: 0, ...grotesk, fontSize: 20, fontWeight: 700, color: T.text, letterSpacing: -0.3 }}>
-          Подключите первый API-ключ
+          Создайте первый торговый аккаунт
         </h2>
         <p style={{ margin: '8px auto 0', maxWidth: 440, fontSize: 13, color: T.dim, lineHeight: 1.5 }}>
-          После подключения платформа сможет читать ваш баланс и выставлять ордера. Все секреты шифруются на нашей стороне.
+          Выберите биржу и тип аккаунта в форме создания.
         </p>
       </div>
       <button onClick={onAddKey} style={{
@@ -1132,7 +1208,7 @@ function EmptyState({ onAddKey }: { onAddKey: () => void }) {
         color: '#fff', border: 0, borderRadius: 9, fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit',
         boxShadow: '0 10px 24px -10px rgba(74,125,255,.6)',
       }}>
-        <IcPlus s={13} w={2.2} /> Добавить ключ
+        <IcPlus s={13} w={2.2} /> Создать аккаунт
       </button>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
         {Object.entries(EXCHANGES).slice(0, 6).map(([id, e]) => (
@@ -1211,7 +1287,7 @@ function Toolbar({ search, setSearch, filter, setFilter, counts, onAddKey }: {
         color: '#fff', border: 0, borderRadius: 8, fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
         boxShadow: '0 6px 16px -8px rgba(74,125,255,.6)',
       }}>
-        <IcPlus s={12} w={2.2} /> Добавить ключ
+        <IcPlus s={12} w={2.2} /> Создать аккаунт
       </button>
     </div>
   )
@@ -1236,28 +1312,33 @@ function StatCard({ label, value, sub, accent, isMono = false }: {
   )
 }
 
-function StatsStrip({ accounts, balances, verifyData }: {
+function StatsStrip({ accounts, paperAccounts, balances, paperBalances, verifyData }: {
   accounts: ExchangeAccount[]
+  paperAccounts: PaperAccount[]
   balances: Record<string, BalanceResult>
+  paperBalances: Record<string, BalanceResult>
   verifyData: Record<string, VerifyResult>
 }) {
-  const active   = accounts.filter(a => a.is_active).length
+  const active = accounts.filter(a => a.is_active).length + paperAccounts.length
+  const paperOnly = accounts.length === 0
+  const displayedBalances = paperOnly ? paperBalances : balances
   const issues   = accounts.filter(a => {
     const v = verifyData[a.id]
     return (v && !v.ok) || (a.expires_at && (daysLeft(a.expires_at) ?? 999) < 21)
   }).length
-  const equity   = Object.values(balances).reduce((s, b) => s + (b.ok && b.equity ? b.equity : 0), 0)
+  const equity   = Object.values(displayedBalances).reduce((s, b) => s + (b.ok && b.equity ? b.equity : 0), 0)
   // a partial sum would understate the total, and an all-zero one looks like an empty account
-  const serverDown = Object.values(balances).some(isServerUnavailable)
-  const exchanges = new Set(accounts.map(a => a.exchange.toLowerCase())).size
+  const serverDown = Object.values(displayedBalances).some(isServerUnavailable)
+  const exchanges = new Set([...accounts, ...paperAccounts].map(a => a.exchange.toLowerCase())).size
 
   return (
     <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginBottom: 22 }}>
-      <StatCard label="Всего ключей"           value={accounts.length} sub={`${exchanges} бирж`} />
-      <StatCard label="Активных"               value={active}          sub="торгуют сейчас"       accent={T.green} />
+      <StatCard label="Всего аккаунтов"      value={accounts.length + paperAccounts.length} sub={`${exchanges} бирж`} />
+      <StatCard label="Активных"               value={active}          sub="доступны для торговли"       accent={T.green} />
       <StatCard label="Требуют внимания"        value={issues}          sub={issues ? 'ошибка / истекает' : 'всё в порядке'} accent={issues ? T.orange : T.body} />
-      <StatCard label="Совокупный equity"       value={serverDown ? '—' : fmt$(equity)}
-        sub={serverDown ? 'сервер недоступен' : 'по подключённым счетам'}
+      <StatCard label={paperOnly ? 'Совокупный баланс' : 'Совокупный equity'}
+        value={serverDown || (paperOnly && Object.keys(paperBalances).length < paperAccounts.length) ? '—' : fmt$(equity)}
+        sub={serverDown ? 'сервер недоступен' : paperOnly ? 'по виртуальным счетам' : 'по реальным счетам'}
         accent={serverDown ? T.orange : undefined} />
       <StatCard label="Последняя синхронизация" value="авто"            sub="каждые 30s"            isMono />
     </div>
@@ -1286,7 +1367,7 @@ function PageHead({ count }: { count: number }) {
           }}>{count} подключено</span>
         </div>
         <p style={{ margin: 0, fontSize: 13, color: T.dim, maxWidth: 680, lineHeight: 1.5 }}>
-          Подключите ключ, который вы создали в личном кабинете биржи — платформа будет использовать его для торговли и чтения баланса.
+          Подключите API-ключ биржи для реальной торговли или создайте виртуальный аккаунт с учебным балансом.
           Мы никогда не запрашиваем право на вывод и храним секрет в зашифрованном виде.
         </p>
       </div>
@@ -1518,6 +1599,38 @@ export function AccountsPage() {
   const [modal, setModal]           = useState<null | { type: 'delete' | 'rotate'; acc: ExchangeAccount }>(null)
   const [toast, setToast]           = useState<ToastData | null>(null)
   const [addKeyOpen, setAddKeyOpen] = useState(false)
+  const [paperAccounts, setPaperAccounts] = useState<PaperAccount[]>([])
+  const [paperBalances, setPaperBalances] = useState<Record<string, BalanceResult>>({})
+  const [paperLoading, setPaperLoading] = useState(true)
+  const [paperError, setPaperError] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    apiClient.get<PaperAccount[]>('/paper-accounts', { signal: controller.signal })
+      .then(async ({ data }) => {
+        if (controller.signal.aborted) return
+        setPaperAccounts(data)
+        setPaperLoading(false)
+        const entries = await Promise.allSettled(data.map(async account => {
+          const { data: state } = await apiClient.get<{ deposit: number; realized: number }>(
+            `/paper-accounts/${account.id}/trading`, { signal: controller.signal },
+          )
+          return [account.id, { ok: true, equity: state.deposit + state.realized }] as const
+        }))
+        if (!controller.signal.aborted) {
+          setPaperBalances(previous => ({
+            ...previous,
+            ...Object.fromEntries(entries.flatMap(entry => entry.status === 'fulfilled' ? [entry.value] : [])),
+          }))
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        setPaperError(true)
+        setPaperLoading(false)
+      })
+    return () => controller.abort()
+  }, [])
 
   const showToast = useCallback((t: ToastData) => { setToast(t) }, [])
 
@@ -1540,7 +1653,14 @@ export function AccountsPage() {
 
   useEffect(() => { load() }, [load])
 
-  async function handleTest(acc: ExchangeAccount) {
+  const checking = useRef(new Set<string>())
+  useEffect(() => {
+    if (expandedId && accounts.some(account => account.id === expandedId)) void handleTest({ id: expandedId }, true)
+  }, [expandedId])
+
+  async function handleTest(acc: Pick<ExchangeAccount, 'id'>, quiet = false) {
+    if (checking.current.has(acc.id)) return
+    checking.current.add(acc.id)
     setTesting(acc.id)
     const t0 = Date.now()
     try {
@@ -1548,6 +1668,7 @@ export function AccountsPage() {
       const lat = Date.now() - t0
       setVerifyData(v => ({ ...v, [acc.id]: result }))
       setLatencies(l => ({ ...l, [acc.id]: lat }))
+      if (quiet) return
       if (result.ok) {
         showToast({ kind: 'success', title: 'Подключение успешно', desc: `${lat} ms · ключ активен` })
       } else {
@@ -1556,7 +1677,8 @@ export function AccountsPage() {
     } catch {
       showToast({ kind: 'error', title: 'Ошибка проверки', desc: 'Не удалось связаться с биржей' })
     } finally {
-      setTesting(null)
+      checking.current.delete(acc.id)
+      setTesting(id => id === acc.id ? null : id)
     }
   }
 
@@ -1635,29 +1757,38 @@ export function AccountsPage() {
     setModal(null)
   }
 
+  const items: AccountListItem[] = useMemo(() => [
+    ...accounts.map(account => ({ kind: 'real' as const, account })),
+    ...paperAccounts.map(account => ({ kind: 'paper' as const, account })),
+  ], [accounts, paperAccounts])
+
   const counts = useMemo(() => ({
-    all:    accounts.length,
-    active: accounts.filter(a => a.is_active).length,
+    all:    accounts.length + paperAccounts.length,
+    active: accounts.filter(a => a.is_active).length + paperAccounts.length,
     issues: accounts.filter(a => !a.is_active || (verifyData[a.id] && !verifyData[a.id].ok)).length,
     paused: accounts.filter(a => !a.is_active).length,
-  }), [accounts, verifyData])
+  }), [accounts, paperAccounts.length, verifyData])
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return accounts.filter(a => {
-      if (filter === 'active' && !a.is_active) return false
-      if (filter === 'issues' && a.is_active && !(verifyData[a.id] && !verifyData[a.id].ok)) return false
-      if (filter === 'paused' && a.is_active) return false
+    return items.filter(item => {
+      const a = item.account
       if (q && !`${a.label} ${a.exchange}`.toLowerCase().includes(q)) return false
+      if (item.kind === 'paper') return filter === 'all' || filter === 'active'
+      const active = item.account.is_active
+      if (filter === 'active') return active
+      if (filter === 'paused') return !active
+      if (filter === 'issues') return !active || verifyData[a.id]?.ok === false
       return true
     })
-  }, [accounts, verifyData, search, filter])
+  }, [items, verifyData, search, filter])
 
   return (
     <div style={{ color: T.body, fontFamily: "'Inter', system-ui, sans-serif", maxWidth: 1280, margin: '0 auto' }}>
-      <PageHead count={accounts.length} />
+      <PageHead count={items.length} />
+      {paperError && <p role="alert" style={{ color: T.red }}>Не удалось загрузить виртуальные аккаунты</p>}
 
-      {loading ? (
+      {loading || (paperLoading && !accounts.length) ? (
         <div style={{ padding: '60px 0', textAlign: 'center', color: T.dim, fontSize: 13 }}>
           <span style={{ display: 'inline-flex', animation: 'spin 1s linear infinite', marginRight: 8 }}>
             <IcRefresh s={16} c={T.dim} />
@@ -1666,32 +1797,41 @@ export function AccountsPage() {
         </div>
       ) : (
         <>
-          {accounts.length > 0 && (
-            <StatsStrip accounts={accounts} balances={balances} verifyData={verifyData} />
+          {items.length > 0 && (
+            <StatsStrip accounts={accounts} paperAccounts={paperAccounts}
+              balances={balances} paperBalances={paperBalances} verifyData={verifyData} />
           )}
-          {accounts.length === 0 ? (
+          {items.length === 0 ? (
             <EmptyState onAddKey={() => setAddKeyOpen(true)} />
           ) : (
             <>
               <Toolbar search={search} setSearch={setSearch} filter={filter} setFilter={setFilter} counts={counts} onAddKey={() => setAddKeyOpen(true)} />
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {visible.map(acc => (
-                  <KeyCard
-                    key={acc.id}
-                    acc={acc}
-                    balance={balances[acc.id] ?? null}
-                    verify={verifyData[acc.id] ?? null}
-                    latency={latencies[acc.id] ?? null}
-                    expanded={expandedId === acc.id}
-                    testing={testing === acc.id}
-                    onToggle={() => setExpandedId(expandedId === acc.id ? null : acc.id)}
-                    onTest={() => handleTest(acc)}
-                    onDelete={() => setModal({ type: 'delete', acc })}
-                    onRotate={() => setModal({ type: 'rotate', acc })}
-                    onPause={() => handleToggle(acc)}
-                    onSaveRisk={(values) => handleSaveRiskSettings(acc, values)}
-                  />
-                ))}
+              <div role="list" aria-label="Торговые аккаунты" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {visible.map(item => {
+                  const id = item.account.id
+                  const common = {
+                    item, expanded: expandedId === id, onToggle: () => setExpandedId(expandedId === id ? null : id),
+                  }
+                  if (item.kind === 'paper') {
+                    return <KeyCard key={id} {...common} balance={paperBalances[id] ?? null} verify={null} latency={null} testing={false} />
+                  }
+                  const acc = item.account
+                  return (
+                    <KeyCard
+                      key={id}
+                      {...common}
+                      balance={balances[id] ?? null}
+                      verify={verifyData[id] ?? null}
+                      latency={latencies[id] ?? null}
+                      testing={testing === id || checking.current.has(id)}
+                      onTest={() => handleTest(acc)}
+                      onDelete={() => setModal({ type: 'delete', acc })}
+                      onRotate={() => setModal({ type: 'rotate', acc })}
+                      onPause={() => handleToggle(acc)}
+                      onSaveRisk={(values) => handleSaveRiskSettings(acc, values)}
+                    />
+                  )
+                })}
                 {visible.length === 0 && (
                   <div style={{
                     padding: '40px 20px', textAlign: 'center', color: T.dim, fontSize: 13,
@@ -1707,7 +1847,14 @@ export function AccountsPage() {
       )}
 
       <Modal open={addKeyOpen} onClose={() => setAddKeyOpen(false)} width={600}>
-        <AddKeyPanel onSubmit={handleAddKey} />
+        <AddKeyPanel onSubmit={handleAddKey} onPaperCreated={account => {
+          setPaperAccounts(prev => [account, ...prev])
+          setPaperBalances(prev => ({ ...prev, [account.id]: { ok: true, equity: account.initial_balance } }))
+          setExpandedId(account.id)
+          window.dispatchEvent(new Event('paper-accounts-changed'))
+          setAddKeyOpen(false)
+          showToast({ kind: 'success', title: 'Виртуальный аккаунт создан', desc: 'Запустить AI-Bot можно в разделе «Боты»' })
+        }} />
       </Modal>
 
       <Modal open={!!modal} onClose={() => setModal(null)}>

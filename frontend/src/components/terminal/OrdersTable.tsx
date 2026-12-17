@@ -7,6 +7,7 @@ interface Props {
   orders: ActiveOrder[]
   loading: boolean
   onSelect?: (symbol: string) => void
+  onCancelOrder?: (order: ActiveOrder) => Promise<void>
   onRemoveOrder?: (orderId: string) => void
   strategyLevels?: StrategyLevel[]
 }
@@ -57,7 +58,7 @@ function coinIcon(s: string) {
   return `https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons/32/color/${s.replace(/USDT|USDC|USD$/, '').toLowerCase()}.png`
 }
 
-export function OrdersTable({ accountId, orders, loading, onSelect, onRemoveOrder, strategyLevels }: Props) {
+export function OrdersTable({ accountId, orders, loading, onSelect, onRemoveOrder, strategyLevels, onCancelOrder }: Props) {
   const [cancelling, setCancelling] = useState<string | null>(null)
 
   const slotMap = new Map<number, number>(
@@ -70,7 +71,8 @@ export function OrdersTable({ accountId, orders, loading, onSelect, onRemoveOrde
     if (cancelling === ord.orderId) return
     setCancelling(ord.orderId)
     try {
-      await cancelOrder({ account_id: accountId, symbol: ord.symbol, category: ord.category, order_id: ord.orderId, order_filter: ord.orderFilter })
+      if (onCancelOrder) await onCancelOrder(ord)
+      else await cancelOrder({ account_id: accountId, symbol: ord.symbol, category: ord.category, order_id: ord.orderId, order_filter: ord.orderFilter })
       onRemoveOrder?.(ord.orderId)
     } catch (e: any) {
       // 110001 = order not exists on exchange — remove from state regardless

@@ -48,7 +48,7 @@ function parseBot(raw: RawBot): Bot {
   };
 }
 
-export function useBots() {
+export function useBots(enabled = true) {
   const { selectedAccountId } = useSelectedAccount();
   const [catalog, setCatalog]       = useState<Bot[]>([]);
   const [mine, setMine]             = useState<Bot[]>([]);
@@ -56,6 +56,7 @@ export function useBots() {
   const initializedRef              = useRef(false);
 
   const load = useCallback(async () => {
+    if (!enabled) return;
     if (!initializedRef.current) setLoading(true);
     try {
       const res = await apiClient.get<{ catalog: RawBot[]; mine: RawBot[] }>('/bots', {
@@ -69,7 +70,7 @@ export function useBots() {
         setLoading(false);
       }
     }
-  }, [selectedAccountId]);
+  }, [selectedAccountId, enabled]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -81,6 +82,7 @@ export function useBots() {
   }, [load]);
 
   const action = useCallback(async (a: BotAction): Promise<Record<string, unknown> | void> => {
+    if (!enabled) return;
     if (a.type === 'update') {
       const res = await apiClient.patch<Record<string, unknown>>(`/bots/${a.botId}`, a.data);
       load(); // fire-and-forget — don't await so transient refresh failure can't discard res.data
@@ -104,7 +106,7 @@ export function useBots() {
     } finally {
       await load();
     }
-  }, [load, selectedAccountId]);
+  }, [load, selectedAccountId, enabled]);
 
   return { catalog, mine, loading, action, refresh: load };
 }

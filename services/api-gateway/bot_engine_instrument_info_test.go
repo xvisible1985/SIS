@@ -99,3 +99,31 @@ func TestComputeBotStrategyCols_RejectsSymbolNotOnAccountExchange(t *testing.T) 
 		t.Error("computeBotStrategyCols = nil error, want a rejection for a symbol that doesn't exist on the account's exchange")
 	}
 }
+
+func TestBotStockMetalsConsentIsIndependentOfSignalAndBoundToAccount(t *testing.T) {
+	s := newTestServer(t)
+	ctx := context.Background()
+	owner := createWHUser(t, s, "botstockmetals")
+	account := createTestAccountExchange(t, s, owner, "bybit")
+	botID := createTestBot(t, s, owner, "Stock consent", false)
+	update := func(enabled bool, scope string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `UPDATE bots SET account_id=$2, strategy_config = jsonb_build_object(
+			'bot_kind','matrix','auto_agree_bybit_stock_metals',$3::bool,'bybit_stock_metals_account_id',$4::text) WHERE id=$1`,
+			botID, account, enabled, scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update(true, account)
+	if err := s.botStockMetalsAccess(ctx, botID, account, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	update(true, "another-account")
+	if err := s.botStockMetalsAccess(ctx, botID, account, nil, false); !errors.Is(err, errBotStockMetalsDisabled) {
+		t.Fatalf("unbound consent error = %v", err)
+	}
+	update(false, account)
+	if err := s.botStockMetalsAccess(ctx, botID, account, nil, true); !errors.Is(err, errBotStockMetalsDisabled) {
+		t.Fatalf("revoked consent error = %v", err)
+	}
+}

@@ -321,8 +321,12 @@ func (e *Engine) ComputeMultiTFState(symbol string, configs []Config) State {
 	var combined State
 	first := true
 	for _, cfg := range configs {
-		tf := cfg.Str("tf", "15")
-		snap := e.hub.SnapshotOrFetch(symbol, tf)
+		var snap []Candle
+		if cfg.Name == StructureBreakShortName {
+			snap = e.hub.ClosedSnapshotOrFetch(symbol, StructureBreakTimeframe(cfg))
+		} else {
+			snap = e.hub.SnapshotOrFetch(symbol, cfg.Str("tf", "15"))
+		}
 		sig, err := Build(cfg)
 		if err != nil {
 			return Neutral
@@ -477,7 +481,19 @@ func (e *Engine) Metrics() MetricsSnapshot {
 // SignalValuer (e.g. RSI = 49.5). Computes directly from the candle snapshot
 // without holding any compute-unit locks to avoid lock-order inversions.
 func (e *Engine) QueryValues(symbol, interval string, configs []Config) map[string]float64 {
-	snap := e.hub.SnapshotOrFetch(symbol, interval)
+	return signalValues(e.hub.SnapshotOrFetch(symbol, interval), configs)
+}
+
+// CachedValues evaluates indicators only when the existing candle buffer is usable.
+func (e *Engine) CachedValues(symbol, interval string, configs []Config) map[string]float64 {
+	snap := e.hub.Snapshot(symbol, interval)
+	if !e.hub.canUseSnapshot(snap, interval) {
+		return nil
+	}
+	return signalValues(snap, configs)
+}
+
+func signalValues(snap []Candle, configs []Config) map[string]float64 {
 	if len(snap) < 2 {
 		return nil
 	}

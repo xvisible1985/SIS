@@ -23,18 +23,21 @@ import (
 
 // Server holds shared dependencies for all HTTP handlers.
 type Server struct {
-	pool         *pgxpool.Pool
-	rdb          *redis.Client
-	jwtSecret    []byte
-	encKey       string
-	engine       *strategy.Engine
-	signalEngine *signal.Engine
-	globalWarmer *signal.GlobalWarmer
-	adminEmails  map[string]bool
-	botSecret    string
-	tronAddr     string // TRON/USDT TRC20 receiving address
-	coinIcons    *coinicons.Store
-	proxyManager *proxy.Manager
+	pool           *pgxpool.Pool
+	rdb            *redis.Client
+	jwtSecret      []byte
+	encKey         string
+	engine         *strategy.Engine
+	signalEngine   *signal.Engine
+	globalWarmer   *signal.GlobalWarmer
+	adminEmails    map[string]bool
+	botSecret      string
+	tronAddr       string // TRON/USDT TRC20 receiving address
+	coinIcons      *coinicons.Store
+	proxyManager   *proxy.Manager
+	archiveCandles archiveCandleHistory
+
+	hedgeActivationChecks sync.Map // bot ID to latest tick checks
 
 	reactiveSignals chan reactiveOpp
 	botSubsMu       sync.Mutex
@@ -77,7 +80,8 @@ type Server struct {
 	// cleanupWaiters tracks when each stopped strategy first entered "waiting for position close"
 	// state. Key: strategyID string → time.Time (first wait time). Used to enforce a max wait
 	// timeout in cleanupStoppedBotStrategies.
-	cleanupWaiters sync.Map
+	cleanupWaiters             sync.Map
+	structureAgreementAttempts sync.Map // account ID to last stock/metals agreement attempt
 
 	// repairFailedAt tracks the last failure time for repair-pass attempts.
 	// Key: "botID:symbol:dir" → time.Time. Cleared on success; used to impose a cooldown
@@ -209,6 +213,7 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, rdb *redis.Client, jwtSe
 	}
 	s.engine = strategy.New(pool, encKey)
 	s.engine.SetSignalEngine(se)
+	s.engine.BotStockMetalsAccess = s.botStockMetalsAccess
 	s.hedgeWatches = make(map[string]hedgeWatchEntry)
 	s.hedgeTriggerCh = make(chan struct{}, 1)
 	s.flipChan = make(chan string, 16)

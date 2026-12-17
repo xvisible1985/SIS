@@ -94,7 +94,8 @@ export async function getClosedPnl(params: {
   cursor?: string
 }): Promise<{ list: ClosedPnlItem[]; nextCursor: string }> {
   const res = await apiClient.get('/trader/pnl', { params })
-  return res.data
+  const data = res.data as { list?: ClosedPnlItem[] | null; nextCursor?: string | null } | null
+  return { list: Array.isArray(data?.list) ? data.list : [], nextCursor: data?.nextCursor ?? '' }
 }
 
 export async function switchPositionMode(params: {

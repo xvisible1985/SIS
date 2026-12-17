@@ -20,6 +20,8 @@ type Candle struct {
 	Low      float64
 	Close    float64
 	Volume   float64
+	// Unconfirmed marks forming bars explicitly reported by a live data source.
+	Unconfirmed bool `json:"-"`
 }
 
 // Config identifies a signal by name + mixed params (numbers and strings).

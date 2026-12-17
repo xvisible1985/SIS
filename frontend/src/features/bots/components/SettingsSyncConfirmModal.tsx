@@ -1,25 +1,29 @@
-import { useEffect } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
 import { GitBranch } from 'lucide-react';
 
 type Props = {
   title:        string;
-  description:  string;
+  description:  ReactNode;
+  icon?:        ReactNode;
+  captureEscape?: boolean;
   cancelLabel:  string;
   confirmLabel: string;
   onConfirm:    () => void;
   onCancel:     () => void;
 };
 
-/** Общая модалка подтверждения для обоих направлений синхронизации настроек
- *  «бот ↔ открытая стратегия» — см. docs/superpowers/specs/2026-09-07-bot-strategy-settings-sync-design.md */
-export function SettingsSyncConfirmModal({ title, description, cancelLabel, confirmLabel, onConfirm, onCancel }: Props) {
+export function SettingsSyncConfirmModal({ title, description, icon, captureEscape = false, cancelLabel, confirmLabel, onConfirm, onCancel }: Props) {
+  const titleId = useId();
+  const descriptionId = useId();
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
+      if (e.key !== 'Escape') return;
+      if (captureEscape) e.preventDefault();
+      onCancel();
     };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onCancel]);
+    window.addEventListener('keydown', handler, captureEscape);
+    return () => window.removeEventListener('keydown', handler, captureEscape);
+  }, [onCancel, captureEscape]);
 
   return (
     <div
@@ -28,7 +32,11 @@ export function SettingsSyncConfirmModal({ title, description, cancelLabel, conf
       onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}
     >
       <div
-        className="relative w-full max-w-[420px] rounded-2xl border p-6"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        className="relative mx-4 w-full max-w-[420px] rounded-2xl border p-6"
         style={{
           background:  'linear-gradient(180deg,#10141f 0%,#0c1018 100%)',
           borderColor: 'rgba(255,255,255,0.08)',
@@ -38,13 +46,13 @@ export function SettingsSyncConfirmModal({ title, description, cancelLabel, conf
       >
         <div className="mb-4 flex items-start gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#5b8cff]/25 bg-[#5b8cff]/[.12]">
-            <GitBranch size={16} className="text-[#5b8cff]" strokeWidth={2} />
+            {icon ?? <GitBranch size={16} className="text-[#5b8cff]" strokeWidth={2} />}
           </div>
           <div>
-            <div className="font-display text-[16px] font-bold tracking-tight text-slate-50">
+            <div id={titleId} className="pr-5 font-display text-[16px] font-bold tracking-tight text-slate-50">
               {title}
             </div>
-            <div className="mt-0.5 text-[12px] leading-[1.5] text-slate-400">
+            <div id={descriptionId} className="mt-0.5 text-[12px] leading-[1.5] text-slate-400">
               {description}
             </div>
           </div>
@@ -69,6 +77,7 @@ export function SettingsSyncConfirmModal({ title, description, cancelLabel, conf
 
         <button
           type="button"
+          aria-label="Закрыть окно"
           onClick={onCancel}
           className="absolute right-4 top-4 flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:bg-white/[.06] hover:text-slate-300 transition-colors"
         >

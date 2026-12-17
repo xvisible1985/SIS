@@ -86,6 +86,8 @@ func toFloat(v interface{}) (float64, bool) {
 // ── init: register all built-in signals ───────────────────────────────────
 
 func init() {
+	Register(StructureBreakShortName, func(cfg Config) Signal { return structureBreakShort{config: cfg} })
+
 	Register("rsi-os", func(cfg Config) Signal {
 		return &rsiOversold{
 			period:    int(cfg.Float("period", 14)),

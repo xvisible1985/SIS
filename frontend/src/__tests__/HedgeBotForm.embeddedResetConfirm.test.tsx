@@ -125,3 +125,21 @@ test('standalone: after the reset dialog the "apply to active strategies" questi
   await waitFor(() => expect(onSubmit).toHaveBeenCalled())
   expect(onSubmit.mock.calls[0][0]).toMatchObject({ resetStats: false, applyToActive: true })
 })
+
+test('hedge bot saves stock and metals consent for the current account', async () => {
+  const onSubmit = vi.fn()
+  const bot = { ...hedgeBotWithTrades, tradesTotal: 0 } as BotType
+  render(<HedgeBotForm bot={bot} onSubmit={onSubmit} onClose={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Активация' }))
+  const toggle = await screen.findByRole('checkbox', { name: /Автоматически принимать соглашение Bybit/ })
+  fireEvent.click(toggle)
+  fireEvent.click(screen.getByRole('button', { name: 'Разрешить' }))
+  expect(toggle).toBeChecked()
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    strategyConfig: expect.objectContaining({
+      auto_agree_bybit_stock_metals: true,
+      bybit_stock_metals_account_id: 'acct-1',
+    }),
+  })))
+})

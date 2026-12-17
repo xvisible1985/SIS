@@ -42,6 +42,7 @@ export type SignalDef<P extends Record<string, unknown> = Record<string, unknown
   defaults: P;
   params: IndicatorParam[];
   formula: (params: P) => React.ReactNode;
+  botEntryOnly?: boolean;
   state?: SignalState;
   compute?: (params: P, candles: Candle[]) => SignalState;
 };

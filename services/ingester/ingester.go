@@ -64,8 +64,10 @@ func (ing *Ingester) Run(ctx context.Context, clients []exchange.Client) error {
 }
 
 func (ing *Ingester) handleCandle(ctx context.Context, candle models.Candle) {
-	if err := StoreBatch(ctx, ing.pool, []models.Candle{candle}); err != nil {
-		log.Printf("ingester: store error: %v", err)
+	if candle.Closed {
+		if err := StoreBatch(ctx, ing.pool, []models.Candle{candle}); err != nil {
+			log.Printf("ingester: store error: %v", err)
+		}
 	}
 	ing.publisher.Publish(ctx, candle)
 }

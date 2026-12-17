@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getDashboardRecentTrades, type RecentTrade, type DashboardPeriod } from '../api/dashboard'
+import { getPaperRecentTrades } from '../api/paperPortfolio'
 import { useSelectedAccount } from '../contexts/AccountContext'
 import { T, grotesk, Card, NoData, useIsMobile } from '../components/dashboard/shared'
 import { TradeRowHeader, TradeRow } from '../components/dashboard/TradeRow'
@@ -21,10 +22,14 @@ function isDashboardPeriod(v: string | null): v is DashboardPeriod {
 // GetDashboard query server-side), just without the widget's 10-row cap — loaded via infinite
 // scroll instead of pagination controls.
 export function RecentTradesPage() {
+  const { selectedAccountId, selectedPaperId } = useSelectedAccount()
+  return <RecentTradesContent key={selectedPaperId || 'live'} selectedAccountId={selectedAccountId} selectedPaperId={selectedPaperId} />
+}
+
+function RecentTradesContent({ selectedAccountId, selectedPaperId }: { selectedAccountId: string; selectedPaperId: string }) {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const period: DashboardPeriod = isDashboardPeriod(searchParams.get('period')) ? searchParams.get('period') as DashboardPeriod : '30d'
-  const { selectedAccountId } = useSelectedAccount()
   const isMobile = useIsMobile()
 
   const [trades, setTrades] = useState<RecentTrade[]>([])
@@ -39,7 +44,10 @@ export function RecentTradesPage() {
     let cancelled = false
     setLoading(true)
     setError(null)
-    getDashboardRecentTrades(period, selectedAccountId || undefined, PAGE_SIZE, 0)
+    const firstPage = selectedPaperId
+      ? getPaperRecentTrades(selectedPaperId, period, PAGE_SIZE, 0)
+      : getDashboardRecentTrades(period, selectedAccountId || undefined, PAGE_SIZE, 0)
+    firstPage
       .then(page => {
         if (cancelled) return
         setTrades(page.trades)
@@ -48,7 +56,7 @@ export function RecentTradesPage() {
       .catch(() => { if (!cancelled) setError('Не удалось загрузить сделки') })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [period, selectedAccountId])
+  }, [period, selectedAccountId, selectedPaperId])
 
   const loadMore = useCallback(() => {
     setLoadingMore(prevLoading => {
@@ -62,7 +70,10 @@ export function RecentTradesPage() {
   useEffect(() => {
     if (!loadingMore) return
     let cancelled = false
-    getDashboardRecentTrades(period, selectedAccountId || undefined, PAGE_SIZE, trades.length)
+    const nextPage = selectedPaperId
+      ? getPaperRecentTrades(selectedPaperId, period, PAGE_SIZE, trades.length)
+      : getDashboardRecentTrades(period, selectedAccountId || undefined, PAGE_SIZE, trades.length)
+    nextPage
       .then(page => {
         if (cancelled) return
         setTrades(prev => [...prev, ...page.trades])

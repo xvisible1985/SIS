@@ -115,11 +115,12 @@ func (sr *StrategyRunner) matrixActiveQty() float64 {
 // This is the level whose TP% and fill price govern the global TP placement.
 //
 // Why not slice order (old implementation):
-//   matrixReplaceSlots appends re-inserted levels to the END of sr.levels.  When a slot
-//   re-fills after a SafeZone cycle it becomes the last element of the slice, making the
-//   old LIFO scan return it as "latest" — even though another slot (e.g. L(-1)) is still
-//   filled at a more extreme price and has the TP% configured.  If the re-inserted slot
-//   has no TP% the old code silently cancels the standing TP.
+//
+//	matrixReplaceSlots appends re-inserted levels to the END of sr.levels.  When a slot
+//	re-fills after a SafeZone cycle it becomes the last element of the slice, making the
+//	old LIFO scan return it as "latest" — even though another slot (e.g. L(-1)) is still
+//	filled at a more extreme price and has the TP% configured.  If the re-inserted slot
+//	has no TP% the old code silently cancels the standing TP.
 //
 // L(0) is excluded from this comparison whenever a real DCA level has also filled — same
 // rule, same reason as matrixMostFavorableFill below. A position whose DCA levels only
@@ -572,7 +573,7 @@ func (sr *StrategyRunner) startMatrixCycle(ctx context.Context) error {
 // currentPrice is the mark price at the time of placement, used to decide order type.
 // Must be called with sr.mu held.
 func (sr *StrategyRunner) placeMatrixLevel(ctx context.Context, l *GridLevel, currentPrice float64) error {
-	if sr.strategy.Status == StatusStopped {
+	if sr.strategy.Status == StatusStopped || sr.runner.matrixEntriesPaused() {
 		return nil
 	}
 
@@ -660,7 +661,11 @@ func (sr *StrategyRunner) placeMatrixLevel(ctx context.Context, l *GridLevel, cu
 	// before RegisterOrder(orderId) is called are not dropped.
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, req)
+	entryPrice := l.TargetPrice
+	if orderTypeName == "Market" || entryPrice <= 0 {
+		entryPrice = currentPrice
+	}
+	result, err := sr.placeOrder(ctx, req)
 	if err != nil {
 		sr.runner.UnregisterOrder(linkID)
 		if isDuplicateLinkId(err) {
@@ -673,13 +678,7 @@ func (sr *StrategyRunner) placeMatrixLevel(ctx context.Context, l *GridLevel, cu
 			}
 			return nil
 		}
-		if isInsufficientBalance(err) {
-			// Not enough balance — fall back to virtual so the level is triggered
-			// by the price monitor instead of stopping the whole strategy.
-			l.ForceVirtual = true
-			sr.runner.pool.Exec(ctx, //nolint:errcheck
-				`UPDATE strategy_levels SET force_virtual=true WHERE id=$1`, l.ID)
-			sr.warn(ctx, fmt.Sprintf("Matrix %s: недостаточно баланса — переведён в виртуальный режим", slotLabel(l.Slot)))
+		if sr.pauseMatrixEntriesOnBalanceError(ctx, err, req, entryPrice) {
 			return nil
 		}
 		if isMinOrderValue(err) {
@@ -700,12 +699,15 @@ func (sr *StrategyRunner) placeMatrixLevel(ctx context.Context, l *GridLevel, cu
 				sr.runner.pool.Exec(ctx, //nolint:errcheck
 					`UPDATE strategy_levels SET qty=$1 WHERE id=$2`, newQtyStr, l.ID)
 				sr.runner.RegisterOrder(linkID, ref)
-				result, err = sr.runner.Exchange().PlaceOrder(ctx, req)
+				result, err = sr.placeOrder(ctx, req)
 				if err == nil {
 					// Retry succeeded — fall through to the success path below.
 					goto placed
 				}
 				sr.runner.UnregisterOrder(linkID)
+				if sr.pauseMatrixEntriesOnBalanceError(ctx, err, req, entryPrice) {
+					return nil
+				}
 			}
 			// Still failing or bump not possible — mark virtual.
 			l.ForceVirtual = true
@@ -973,7 +975,7 @@ func (sr *StrategyRunner) matrixApplyStopCondSLs(ctx context.Context, currentPri
 		ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "matrix_sl"}
 		sr.runner.RegisterOrder(linkID, ref)
 
-		result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+		result, err := sr.placeOrder(ctx, trader.OrderRequest{
 			Symbol:           sr.strategy.Symbol,
 			Category:         sr.strategy.Category,
 			Side:             slSide,
@@ -1172,12 +1174,15 @@ func (sr *StrategyRunner) matrixPriceTick(ctx context.Context, currentPrice floa
 // matrixTriggerVirtualLevel fires a virtual level by placing a market order.
 // Must be called with sr.mu held.
 func (sr *StrategyRunner) matrixTriggerVirtualLevel(ctx context.Context, l *GridLevel) {
+	if sr.runner.matrixEntriesPaused() {
+		return
+	}
 	linkID := fmt.Sprintf("SIS_STR-%s-%d-%d-v%d",
 		sr.strategy.ID[:8], sr.cycle.CycleNum, l.LevelIdx, sr.repriceGen)
 	ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "level"}
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	req := trader.OrderRequest{
 		Symbol:      sr.strategy.Symbol,
 		Category:    sr.strategy.Category,
 		Side:        l.Side,
@@ -1185,9 +1190,20 @@ func (sr *StrategyRunner) matrixTriggerVirtualLevel(ctx context.Context, l *Grid
 		Qty:         l.Qty,
 		PositionIdx: positionIdxForOpen(sr.strategy.HedgeMode, l.Side),
 		OrderLinkId: linkID,
-	})
+	}
+	result, err := sr.placeOrder(ctx, req)
 	if err != nil {
 		sr.runner.UnregisterOrder(linkID)
+		price := sr.lastMatrixPrice
+		if price <= 0 {
+			price = l.TargetPrice
+		}
+		if price <= 0 {
+			price = sr.cycle.StartPrice
+		}
+		if sr.pauseMatrixEntriesOnBalanceError(ctx, err, req, price) {
+			return
+		}
 		if isMinOrderValue(err) {
 			sr.warn(ctx, fmt.Sprintf("Matrix virtual %s: объём ордера слишком мал (qty=%s) — слот пропущен", slotLabel(l.Slot), l.Qty))
 			l.Status = LevelCancelled
@@ -1535,7 +1551,7 @@ func (sr *StrategyRunner) matrixPlacePerLevelSL(ctx context.Context, l *GridLeve
 	ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "matrix_sl"}
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:           sr.strategy.Symbol,
 		Category:         sr.strategy.Category,
 		Side:             slSide,
@@ -1747,7 +1763,7 @@ func (sr *StrategyRunner) matrixUpdateTP(ctx context.Context) {
 	var err error
 	kindLabel := "TP"
 	if !tpAlreadyCrossed {
-		result, err = sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+		result, err = sr.placeOrder(ctx, trader.OrderRequest{
 			Symbol:      sr.strategy.Symbol,
 			Category:    sr.strategy.Category,
 			Side:        tpSide,
@@ -1767,7 +1783,7 @@ func (sr *StrategyRunner) matrixUpdateTP(ctx context.Context) {
 		if sr.strategy.Direction == DirectionShort {
 			trigDir = 1
 		}
-		result, err = sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+		result, err = sr.placeOrder(ctx, trader.OrderRequest{
 			Symbol:           sr.strategy.Symbol,
 			Category:         sr.strategy.Category,
 			Side:             tpSide,
@@ -2289,6 +2305,9 @@ func (sr *StrategyRunner) matrixReentryConditionMet(ref *GridLevel, currentPrice
 // re-entry condition is now met. Called from matrixPriceTick.
 // Must be called with sr.mu held.
 func (sr *StrategyRunner) matrixCheckWaitingReentry(ctx context.Context, currentPrice float64) {
+	if sr.runner.matrixEntriesPaused() {
+		return
+	}
 	// Build slot list. For RebuildFromEntry, process slot 0 first (ascending) so L(0)
 	// re-enters before positive slots try to anchor to its fill price.
 	// For the default path keep the historical descending order (deepest first).
@@ -2670,6 +2689,7 @@ func (sr *StrategyRunner) matrixReenterFromL0(ctx context.Context, waitingSlot i
 // stoppedSlot, anchoring the new grid at the SafeZone boundary nearest to safe re-entry:
 //   - SHORT: lower boundary = slTrigger × (1 − safe_zone_pct%)
 //   - LONG:  upper boundary = slTrigger × (1 + safe_zone_pct%)
+//
 // If safe_zone_pct == 0, anchor = slTrigger itself.
 //
 // Algorithm:

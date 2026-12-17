@@ -30,6 +30,7 @@ var OnRiskEvent func(accountID string, entering bool, mmRatePct, pausePct float6
 // to decide liquidation, so no separate risk math needs to be reconstructed here.
 type accountRiskState struct {
 	equity      float64
+	available   float64
 	mmRatePct   float64
 	updatedAt   time.Time
 	warnPct     float64
@@ -77,7 +78,8 @@ func (ar *AccountRunner) checkRiskOnce(ctx context.Context) {
 		return
 	}
 
-	equity, _, mmRatePct, err := ar.exchange.GetAccountMarginInfo(ctx)
+	sampledAt := time.Now()
+	equity, available, mmRatePct, err := ar.exchange.GetAccountMarginInfo(ctx)
 	if err != nil {
 		log.Printf("strategy: riskMonitor account=%s: %v", ar.accountID, err)
 		return
@@ -88,6 +90,7 @@ func (ar *AccountRunner) checkRiskOnce(ctx context.Context) {
 	nowPaused := nextPausedState(wasPaused, mmRatePct, warnPct, pausePct)
 	ar.risk = accountRiskState{
 		equity:        equity,
+		available:     available,
 		mmRatePct:     mmRatePct,
 		updatedAt:     time.Now(),
 		warnPct:       warnPct,
@@ -97,6 +100,9 @@ func (ar *AccountRunner) checkRiskOnce(ctx context.Context) {
 		guardDisabled: !enabled,
 	}
 	ar.riskMu.Unlock()
+	if equity > 0 || available > 0 {
+		ar.observeMatrixBalance(ctx, available, sampledAt)
+	}
 
 	if nowPaused && !wasPaused {
 		log.Printf("strategy: account=%s ENTERING risk pause: mmRate=%.2f%% >= pausePct=%.2f%% (equity=%.2f) — new matrix/grid entries blocked until mmRate < warnPct=%.2f%%", ar.accountID, mmRatePct, pausePct, equity, warnPct)
@@ -149,6 +155,9 @@ func (ar *AccountRunner) RiskSnapshot() (equity, mmRatePct float64, paused bool,
 // exposure| (a hedge, or trimming an existing directional bet) is ALWAYS allowed regardless
 // of the cap; only an order that GROWS |net exposure| past the cap gets blocked.
 func (ar *AccountRunner) riskGate(symbol string, positionIdx int, addNotional float64) (bool, string) {
+	if ar.matrixEntriesPaused() {
+		return false, "недостаточно свободной маржи после отказа биржи"
+	}
 	ar.riskMu.RLock()
 	st := ar.risk
 	ar.riskMu.RUnlock()

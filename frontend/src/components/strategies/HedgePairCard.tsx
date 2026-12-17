@@ -1,3 +1,5 @@
+import { StrategyHeading } from './StrategyHeading'
+import { HedgeActivationCheckView, HedgeActivationDetails } from '../../features/bots/components/HedgeActivationDetails'
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { Shield, Layers } from 'lucide-react'
 import { getBotKindMeta } from '../../features/bots/botKindMeta'
@@ -31,6 +33,7 @@ export interface HedgePairCardProps {
   isOpen?: boolean
   onToggleOpen?: () => void
   isMatrixPair?: boolean
+  snapshot?: { mainEntry: number; hedgeEntry: number; events: StrategyEvent[] }
   pairedClose: Map<string, WsMsg & { type: 'paired_close' }>
 }
 
@@ -89,7 +92,7 @@ function computePnl(pos: Position | null, tickerPrices?: Map<string, number>): n
   const mark = livePrice ?? parseFloat(pos.markPrice)
   return livePrice != null
     ? (pos.side === 'Buy' ? (mark - entry) : (entry - mark)) * size
-    : parseFloat(pos.unrealisedPnl)
+    : (Number.isFinite(parseFloat(pos.unrealisedPnl)) ? parseFloat(pos.unrealisedPnl) : null)
 }
 
 function fmtPnl(v: number | null): string {
@@ -245,9 +248,10 @@ function PairTradeSummaryPanel({ summary }: { summary: PairTradeSummary }) {
 // ── StrategyRow ───────────────────────────────────────────────────────────────
 
 function StrategyRow({
-  strategy, isMain, positions, tickerPrices, selectedStrategyId, onEdit, onChanged, onSelect, onOpenDetail,
+  strategy, isMain, positions, tickerPrices, selectedStrategyId, onEdit, onChanged, onSelect, onOpenDetail, snapshot,
 }: {
   strategy: Strategy
+  snapshot?: boolean
   isMain: boolean
   positions?: Position[]
   tickerPrices?: Map<string, number>
@@ -263,7 +267,7 @@ function StrategyRow({
   const pnl = computePnl(pos, tickerPrices)
   const volUsdt    = pos ? pos.sizeUsdt : 0
   const isStopped  = strategy.status === 'stopped'
-  const gridType   = strategy.strategy_type === 'matrix' ? 'Matrix' : strategy.strategy_type === 'als' ? 'ALS' : 'Grid'
+  const gridType   = snapshot ? 'Позиция' : strategy.strategy_type === 'matrix' ? 'Matrix' : strategy.strategy_type === 'als' ? 'ALS' : 'Grid'
   const stoppedNoPos = isStopped && !pos
   const isLong     = strategy.direction === 'long'
   const isSelected = selectedStrategyId === strategy.id
@@ -309,7 +313,7 @@ function StrategyRow({
         <div className="flex items-baseline gap-1 shrink-0">
           <span className={`text-[11px] uppercase tracking-[.8px] font-semibold ${stoppedNoPos ? 'text-slate-600' : 'text-slate-400'}`}>{gridType}</span>
           <span className={`text-[13px] font-semibold ${stoppedNoPos ? 'text-slate-600' : strategy.active_levels > 0 ? 'text-slate-200' : 'text-slate-500'}`}>
-            {strategy.active_levels}/{strategy.grid_levels}
+            {!snapshot && <>{strategy.active_levels}/{strategy.grid_levels}</>}
           </span>
         </div>
 
@@ -334,7 +338,7 @@ function StrategyRow({
 
       {/* Configure */}
       <button
-        type="button" title="Настроить"
+        type="button" title={snapshot ? "Настройки AI-Bot доступны на вкладке «Боты»" : "Настроить"} disabled={snapshot}
         onClick={() => onEdit(strategy, strategy.active_levels)}
         className="shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-[5px] transition-colors hover:bg-white/[.08] text-slate-400 bg-white/[.04] border border-white/[.08]"
       >
@@ -344,7 +348,7 @@ function StrategyRow({
       {/* Stop / Start */}
       {!isStopped ? (
         <button
-          type="button" title="Остановить" disabled={acting} onClick={handleStop}
+          type="button" title="Остановить" disabled={acting || snapshot} onClick={handleStop}
           className="shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-[5px] transition-colors hover:bg-red-500/10 text-rose-400/60 bg-white/[.03] border border-white/[.06] disabled:opacity-40"
         >
           {acting ? <span className="text-[9px]">…</span> : (
@@ -355,7 +359,7 @@ function StrategyRow({
         </button>
       ) : (
         <button
-          type="button" title="Запустить" disabled={acting} onClick={handleStart}
+          type="button" title="Запустить" disabled={acting || snapshot} onClick={handleStart}
           className="shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-[5px] transition-colors hover:bg-emerald-500/10 text-emerald-400/60 bg-white/[.03] border border-white/[.06] disabled:opacity-40"
         >
           {acting ? <span className="text-[9px]">…</span> : (
@@ -374,7 +378,7 @@ function StrategyRow({
 export function HedgePairCard({
   main, hedge, positions, tickerPrices, selectedStrategyId,
   hedgeBot, onEdit, onChanged, onSelect, onOpenDetail, onPairTargetUpdate, onSimpleDetach,
-  isOpen, onToggleOpen, isMatrixPair, pairedClose,
+  isOpen, onToggleOpen, isMatrixPair, pairedClose, snapshot,
 }: HedgePairCardProps) {
   const mainPos  = findPosition(main,  positions)
   const hedgePos = findPosition(hedge, positions)
@@ -500,15 +504,21 @@ export function HedgePairCard({
 
   // Pair is finished (both legs stopped) — no live paired-close progress to show,
   // so the right column shows a summary of the completed cycles instead.
+  const activationSignals = hedgeBot?.strategyConfig.activation_signals ?? []
+  const additionSignals = hedge.signal_configs ?? []
+  const gatedLevels = (hedge.matrix_levels ?? []).filter(level => level.use_signal)
   const pairFinished = main.status === 'stopped' && hedge.status === 'stopped'
 
   useEffect(() => {
-    if (!expanded || !pairFinished) { setPairSummary(null); return }
+    if (snapshot || !expanded || !pairFinished) { setPairSummary(null); return }
     getPairTradeSummary(main.id, hedge.id).then(setPairSummary).catch(() => setPairSummary(null))
-  }, [expanded, pairFinished, main.id, hedge.id])
+  }, [expanded, pairFinished, main.id, hedge.id, !!snapshot])
 
   useEffect(() => {
-    if (!expanded) return
+    if (snapshot || !expanded) return
+    const controller = new AbortController()
+    const stateTimeout = window.setTimeout(() => controller.abort(), 5000)
+    let cancelled = false
     setDataLoading(true)
     // A matrix pair's main and hedge legs share ONE hedge_sessions row (matched by
     // either main_strategy_id OR hedge_strategy_id) — fetching by both ids and summing
@@ -517,25 +527,34 @@ export function HedgePairCard({
       ? getHedgeSession(main.id).then(s => s?.cumulative_hedge_pnl ?? null).catch(() => null)
       : Promise.resolve(null)
     Promise.all([
-      getStrategyState(main.id).catch(() => null),
-      getStrategyState(hedge.id).catch(() => null),
+      getStrategyState(main.id, controller.signal).catch(() => null),
+      getStrategyState(hedge.id, controller.signal).catch(() => null),
       getStrategyEvents(main.id,  { limit: 60 }).catch(() => ({ total: 0, events: [] as StrategyEvent[] })),
       getStrategyEvents(hedge.id, { limit: 60 }).catch(() => ({ total: 0, events: [] as StrategyEvent[] })),
-      isMatrixPair ? Promise.resolve(null) : getHedgeSession(hedge.id).catch(() => null),
+      isMatrixPair ? Promise.resolve(null) : getHedgeSession(hedge.id, main.id).catch(() => null),
       pnlPromise,
     ]).then(([ms, hs, me, he, session, pnl]) => {
+      if (cancelled) return
       setMainState(ms)
       setHedgeState(hs)
       setMainEvents(me.events)
       setHedgeEvents(he.events)
       setHedgeSession(session)
-      if (pnl !== null) setMatrixPnl(pnl)
-    }).finally(() => setDataLoading(false))
-  }, [expanded, main.id, hedge.id, isMatrixPair])
+      setMatrixPnl(pnl)
+    }).finally(() => {
+      window.clearTimeout(stateTimeout)
+      if (!cancelled) setDataLoading(false)
+    })
+    return () => {
+      cancelled = true
+      window.clearTimeout(stateTimeout)
+      controller.abort()
+    }
+  }, [expanded, main.id, hedge.id, isMatrixPair, !!snapshot])
 
   // ── stats computation ─────────────────────────────────────────────────────
-  const mainEntry  = (mainState?.avg_entry  ?? 0) > 0 ? (mainState?.avg_entry  ?? null) : null
-  const hedgeEntry = (hedgeState?.avg_entry ?? 0) > 0 ? (hedgeState?.avg_entry ?? null) : null
+  const mainEntry  = snapshot ? snapshot.mainEntry : (mainState?.avg_entry  ?? 0) > 0 ? (mainState?.avg_entry  ?? null) : null
+  const hedgeEntry = snapshot ? snapshot.hedgeEntry : (hedgeState?.avg_entry ?? 0) > 0 ? (hedgeState?.avg_entry ?? null) : null
   const currentGap = mainEntry !== null && hedgeEntry !== null ? Math.abs(mainEntry - hedgeEntry) : null
 
   const gapReduced = hedgeSession?.gap_at_start != null && currentGap !== null
@@ -544,7 +563,7 @@ export function HedgePairCard({
 
   // ── 30s polling: refresh states + session ────────────────────────────────
   useEffect(() => {
-    if (!expanded) return
+    if (snapshot || !expanded) return
     const id = setInterval(() => {
       // Same single-fetch fix as the initial-load effect above — one hedge_sessions
       // row serves both legs of a matrix pair.
@@ -554,7 +573,7 @@ export function HedgePairCard({
       Promise.all([
         getStrategyState(main.id).catch(() => null),
         getStrategyState(hedge.id).catch(() => null),
-        isMatrixPair ? Promise.resolve(null) : getHedgeSession(hedge.id).catch(() => null),
+        isMatrixPair ? Promise.resolve(null) : getHedgeSession(hedge.id, main.id).catch(() => null),
         pnlPromise,
       ]).then(([ms, hs, session, pnl]) => {
         if (ms) setMainState(ms)
@@ -564,7 +583,7 @@ export function HedgePairCard({
       }).catch(() => { /* ignore transient poll errors */ })
     }, 30_000)
     return () => clearInterval(id)
-  }, [expanded, main.id, hedge.id, isMatrixPair])
+  }, [expanded, main.id, hedge.id, isMatrixPair, !!snapshot])
 
   // ── Paired close target ───────────────────────────────────────────────────
   // Sourced from the backend's real-time WS push (paired_close message) — the
@@ -607,11 +626,11 @@ export function HedgePairCard({
   // ── merged log ────────────────────────────────────────────────────────────
   const mergedLog = useMemo(() => {
     const tagged = [
-      ...mainEvents.map(e  => ({ ...e, tag: 'Main'  as const })),
+      ...(snapshot?.events ?? mainEvents).map(e  => ({ ...e, tag: 'Main'  as const })),
       ...hedgeEvents.map(e => ({ ...e, tag: 'Hedge' as const })),
     ]
     return tagged.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-  }, [mainEvents, hedgeEvents])
+  }, [mainEvents, hedgeEvents, snapshot?.events])
 
   // ── render ────────────────────────────────────────────────────────────────
   return (
@@ -624,35 +643,10 @@ export function HedgePairCard({
     >
       {/* ── Header ── */}
       <div
-        className={`flex items-center gap-2 px-3 py-2.5${onOpenDetail ? ' cursor-pointer' : ''}`}
+        className={`flex items-center${onOpenDetail ? ' cursor-pointer' : ''}`}
         onClick={onOpenDetail ? () => { onSelect?.(main); onOpenDetail(main) } : undefined}
       >
-        <CoinIcon symbol={symbol} className="w-5 h-5 shrink-0" />
-        <span className="font-display font-bold text-[15px] tracking-[-0.2px] leading-none text-[#f2f5fb]">
-          {symbol}
-        </span>
-
-        {botName && (
-          <>
-            <div className="w-px h-3 bg-white/[.10] shrink-0 ml-1" />
-            <span className="inline-flex items-center gap-1.5 text-[13px] font-bold uppercase tracking-[.5px] truncate max-w-[140px]" style={{ color: botKindMeta.color }}>
-              {hedgeBot?.strategyConfig.bot_kind === 'matrix'
-                ? <Layers size={15} className="shrink-0" strokeWidth={2} />
-                : <Shield size={17} className="shrink-0" strokeWidth={2} />}
-              {botName}
-            </span>
-          </>
-        )}
-
-        {/* P&L + menu */}
-        <div className="ml-auto flex items-center gap-1.5 shrink-0">
-          <span className="text-[11px] uppercase tracking-[.8px] font-semibold text-slate-400">P&L</span>
-          <span className={`text-[13px] font-semibold tabular-nums whitespace-nowrap ${pnlClass(netPnl)}`}>
-            {fmtPnl(netPnl)}
-          </span>
-
-          {/* Hamburger menu */}
-          <div className="relative ml-1" ref={menuRef} onClick={e => e.stopPropagation()}>
+        <StrategyHeading symbol={symbol} paired selected={selectedStrategyId === main.id || selectedStrategyId === hedge.id} avatar={hedgeBot?.avatarUrl} identity={<strong className="truncate text-[15px]">{symbol}</strong>} badge={botName} profit={<span className={pnlClass(netPnl)}>{fmtPnl(netPnl)}</span>} menu={<div className="relative ml-1" ref={menuRef} onClick={e => e.stopPropagation()}>
             <button
               type="button"
               onClick={() => setMenuOpen(v => !v)}
@@ -667,7 +661,7 @@ export function HedgePairCard({
                 className="absolute right-0 top-8 z-50 min-w-[170px] rounded-lg py-1 shadow-xl"
                 style={{ background: 'rgba(16,20,36,.98)', border: '1px solid rgba(255,255,255,.13)' }}
               >
-                {botId && (
+                {botId && !snapshot && (
                   <button
                     type="button"
                     onClick={() => { setMenuOpen(false); if (onSimpleDetach) { onSimpleDetach() } else { setDetachBlacklist(false); setStep('detach-dialog') } }}
@@ -689,10 +683,8 @@ export function HedgePairCard({
                 </button>
               </div>
             )}
-          </div>
-        </div>
+          </div>} />
       </div>
-
       {/* ── Detach dialog ── */}
       {step === 'detach-dialog' && (
         <div
@@ -715,7 +707,7 @@ export function HedgePairCard({
               )}
             </div>
           )}
-          {botId && (
+          {botId && !snapshot && (
             <label className="flex items-center gap-2 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -775,19 +767,46 @@ export function HedgePairCard({
         strategy={main} isMain={true}
         positions={positions} tickerPrices={tickerPrices}
         selectedStrategyId={selectedStrategyId}
-        onEdit={onEdit} onChanged={onChanged} onSelect={onSelect} onOpenDetail={onOpenDetail}
+        snapshot={!!snapshot} onEdit={onEdit} onChanged={onChanged} onSelect={onSelect} onOpenDetail={onOpenDetail}
       />
       <div className="h-px mx-3 bg-white/[.04]" />
       <StrategyRow
         strategy={hedge} isMain={false}
         positions={positions} tickerPrices={tickerPrices}
         selectedStrategyId={selectedStrategyId}
-        onEdit={onEdit} onChanged={onChanged} onSelect={onSelect} onOpenDetail={onOpenDetail}
+        snapshot={!!snapshot} onEdit={onEdit} onChanged={onChanged} onSelect={onSelect} onOpenDetail={onOpenDetail}
       />
 
       {/* ── Expanded panel ── */}
       {expanded && (
         <div className="border-t border-white/[.06] mt-1">
+          {!isMatrixPair && hedgeSession?.hedge_strategy_id === hedge.id && hedgeSession.main_strategy_id === main.id && hedgeSession.activation_check && (
+            <div className="px-3 pt-3"><HedgeActivationCheckView check={hedgeSession.activation_check} historical /></div>
+          )}
+          <div className="space-y-2 px-3 pt-3 text-[11px] text-slate-300">
+            <div>
+              <div className="font-semibold text-slate-200">Активация хеджа</div>
+              {activationSignals.length ? activationSignals.map((signal, index) => (
+                <div key={index}>{signal.name} · {String(signal.params?.tf ?? '1h')} · {String(signal.params?.dir ?? 'по условиям бота')}</div>
+              )) : <div>{hedgeBot ? 'Сигнал активации не задан' : 'Настройки хедж-бота недоступны'}</div>}
+            </div>
+            {additionSignals.length > 0 && (
+              <div>
+                <div className="font-semibold text-slate-200">Сигнал стратегии</div>
+                {additionSignals.map((signal, index) => (
+                  <div key={index}>{signal.name || 'Комбинированный сигнал'} · {String(signal.params?.tf ?? '1h')} · {String(signal.params?.dir ?? 'по настройкам сигнала')}</div>
+                ))}
+                {hedge.strategy_type === 'matrix' && (
+                  <div>Добор с фильтром: {gatedLevels.length} · Ожидается {hedge.direction === 'short' ? 'шорт' : 'лонг'}</div>
+                )}
+                <div>Текущее состояние: {hedgeState?.signal_state === 'buy' ? 'лонг' : hedgeState?.signal_state === 'sell' ? 'шорт' : hedgeState?.signal_state === 'neutral' ? 'нейтрально' : 'нет данных'}</div>
+              </div>
+            )}
+            {!dataLoading && (!mainState || !hedgeState) && (
+              <div className="text-amber-300">Часть данных стратегии недоступна.</div>
+            )}
+          </div>
+          {hedgeBot?.strategyConfig.bot_kind === 'hedge' && <HedgeActivationDetails botId={hedgeBot.id} />}
           {/* Tabs */}
           <div className="flex gap-1 px-3 pt-2 pb-1">
             {(['stats', 'log'] as const).map(tab => (
@@ -958,7 +977,7 @@ export function HedgePairCard({
           <div className="px-3 pb-3 pt-2 border-t border-white/[.05] flex gap-2">
             <button
               type="button"
-              disabled={!hedgePos}
+              disabled={!!snapshot || !hedgePos} title={snapshot ? "Хеджом управляет AI-Bot" : undefined}
               onClick={() => hedgePos && setCloseConfirm(makeCloseConfirm(hedgePos, hedge.account_id))}
               className="flex-1 py-1.5 text-[11px] font-semibold rounded-[8px] border text-amber-300 hover:text-amber-200 transition-colors disabled:opacity-40"
               style={{ background: 'rgba(245,158,11,.07)', borderColor: 'rgba(245,158,11,.25)' }}
@@ -967,7 +986,7 @@ export function HedgePairCard({
             </button>
             <button
               type="button"
-              disabled={!mainPos}
+              disabled={!!snapshot || !mainPos} title={snapshot ? "Позицией управляет AI-Bot" : undefined}
               onClick={() => mainPos && setCloseConfirm(makeCloseConfirm(mainPos, main.account_id))}
               className="flex-1 py-1.5 text-[11px] font-semibold rounded-[8px] border text-blue-300 hover:text-blue-200 transition-colors disabled:opacity-40"
               style={{ background: 'rgba(96,165,250,.07)', borderColor: 'rgba(96,165,250,.25)' }}
@@ -977,7 +996,7 @@ export function HedgePairCard({
             {/* Удалить пару — всегда доступна (позиций может не быть) */}
             <button
               type="button"
-              disabled={deleting}
+              disabled={!!snapshot || deleting}
               onClick={handleDeletePair}
               className={`py-1.5 px-3 text-[11px] font-semibold rounded-[8px] border transition-colors disabled:opacity-40 ${
                 deleteConfirm

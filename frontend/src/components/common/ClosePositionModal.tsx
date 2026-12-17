@@ -11,18 +11,30 @@ export interface CloseConfirm {
   netPnl: number
 }
 
-export function makeCloseConfirm(pos: Position, accountId: string): CloseConfirm {
-  const openFee = parseFloat(pos.size) * parseFloat(pos.entryPrice) * TAKER_FEE
-  const closeFee = pos.sizeUsdt * TAKER_FEE
-  const netPnl = parseFloat(pos.unrealisedPnl) - openFee - closeFee
-  return { pos, accountId, openFee, closeFee, netPnl }
+export function makeCloseConfirm(pos: Position, accountId: string, currentPrice?: number): CloseConfirm {
+  const size = parseFloat(pos.size)
+  const entryPrice = parseFloat(pos.entryPrice)
+  const hasCurrentPrice = currentPrice !== undefined && Number.isFinite(currentPrice) && currentPrice > 0
+  const markPrice = hasCurrentPrice ? currentPrice : parseFloat(pos.markPrice)
+  const pnl = hasCurrentPrice && Number.isFinite(entryPrice) && Number.isFinite(size)
+    ? (pos.side === 'Buy' ? markPrice - entryPrice : entryPrice - markPrice) * size
+    : parseFloat(pos.unrealisedPnl)
+  const displayPosition = hasCurrentPrice
+    ? { ...pos, markPrice: String(markPrice), sizeUsdt: size * markPrice, unrealisedPnl: String(pnl) }
+    : pos
+  const openFee = size * entryPrice * TAKER_FEE
+  const closeFee = (hasCurrentPrice ? size * markPrice : pos.sizeUsdt) * TAKER_FEE
+  const netPnl = pnl - openFee - closeFee
+  return { pos: displayPosition, accountId, openFee, closeFee, netPnl }
 }
 
-export function ClosePositionModal({ confirm, onConfirm, onCancel, closing }: {
+export function ClosePositionModal({ confirm, onConfirm, onCancel, closing, error, closingLabel }: {
   confirm: CloseConfirm
   onConfirm: () => void
   onCancel: () => void
   closing: boolean
+  error?: string
+  closingLabel?: string
 }) {
   const { pos, openFee, closeFee, netPnl } = confirm
   const pnl = parseFloat(pos.unrealisedPnl)
@@ -30,7 +42,7 @@ export function ClosePositionModal({ confirm, onConfirm, onCancel, closing }: {
 
   return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60" onClick={onCancel}>
-      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl w-80 p-5" onClick={e => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label="Закрыть позицию" className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl w-80 p-5" onClick={e => e.stopPropagation()}>
         <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-4">Закрыть позицию</h3>
 
         <div className="space-y-2 text-xs mb-4">
@@ -79,13 +91,15 @@ export function ClosePositionModal({ confirm, onConfirm, onCancel, closing }: {
           </div>
         </div>
 
+        {error && <p role="alert" className="mb-3 text-xs text-red-400">{error}</p>}
+
         <div className="flex gap-2">
           <button onClick={onCancel} className="flex-1 px-3 py-2 text-xs border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
             Отмена
           </button>
           <button onClick={onConfirm} disabled={closing}
             className="flex-1 px-3 py-2 text-xs bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors font-medium">
-            {closing ? 'Закрытие...' : 'Закрыть'}
+            {closing ? (closingLabel ?? 'Закрытие...') : 'Закрыть'}
           </button>
         </div>
       </div>

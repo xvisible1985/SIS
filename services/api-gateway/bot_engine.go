@@ -212,6 +212,19 @@ func (s *Server) applyBotOpportunities(ctx context.Context, botID string, opps [
 		return // bot was removed while the opportunities were queued
 	}
 
+	if _, ok := cfg.structureSignal(); ok {
+		for _, o := range opps {
+			if o.dir != "short" {
+				continue
+			}
+			if err := s.prepareStructureTrade(ctx, b, cfg, o.sym, false); err != nil &&
+				!errors.Is(err, errStructureConflict) && !errors.Is(err, errStructureNoSignal) && ctx.Err() == nil {
+				s.logBotEvent(ctx, b.id, fmt.Sprintf("%s SHORT: %v", o.sym, err), "warn", "strategy")
+			}
+		}
+		return
+	}
+
 	// Sort by score descending — strongest signal gets a slot first.
 	sort.Slice(opps, func(i, j int) bool { return opps[i].score > opps[j].score })
 
@@ -323,6 +336,9 @@ func (s *Server) applyBotOpportunities(ctx context.Context, botID string, opps [
 		}
 
 		if _, err := s.createBotStrategy(ctx, b, cfg, o.sym, o.dir, 0, "", nil); err != nil {
+			if errors.Is(err, errBotStockMetalsDisabled) {
+				continue
+			}
 			// A "unique" error here is a genuine race (another tick/worker beat us to the
 			// same symbol+direction between our dedup check above and this INSERT) — log
 			// it at info instead of fully suppressing, so a *persistent* unique failure
@@ -421,6 +437,7 @@ func (s *Server) RunBotEngine(ctx context.Context) {
 
 	// Start the reactive processor goroutine.
 	go s.runReactiveProcessor(ctx)
+	go s.runStructureTrades(ctx)
 
 	// Start the news bot ticker (fast polling of local DB for new listings).
 	go s.runNewsBotTicker(ctx)
@@ -498,7 +515,10 @@ type openDirectionKey struct{ sym, dir string }
 func (s *Server) loadOpenDirections(ctx context.Context, accountID string) (map[openDirectionKey]bool, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT symbol, direction FROM strategies
-		 WHERE account_id=$1 AND status IN ('active', 'finishing')`,
+		 WHERE account_id=$1 AND status IN ('active', 'finishing')
+		 UNION ALL
+		 SELECT symbol, 'short' FROM bot_structure_trades
+		 WHERE account_id=$1 AND state IN ('queued','submitting','live')`,
 		accountID)
 	if err != nil {
 		return nil, err
@@ -628,6 +648,11 @@ func (s *Server) botEngineTick(ctx context.Context) {
 			continue
 		}
 
+		structureCfg, isStructure := cfg.structureSignal()
+		if isStructure && (b.exchange != "bybit" || cfg.validateStructureSignal() != nil) {
+			continue
+		}
+
 		// Determine candle interval from activation signal params
 		interval := "15"
 		for _, a := range cfg.ActivationSignals {
@@ -635,6 +660,10 @@ func (s *Server) botEngineTick(ctx context.Context) {
 				interval = v
 				break
 			}
+		}
+
+		if isStructure {
+			interval = signal.StructureBreakTimeframe(structureCfg)
 		}
 
 		// Expand any custom-signal-combo entries into their real component configs before
@@ -1104,31 +1133,34 @@ func (s *Server) resolveBotSignalConfigs(ctx context.Context, refs []botSignalRe
 
 // botCfgJSON mirrors the strategy_config JSONB for bot automation.
 type botCfgJSON struct {
-	Direction         string   `json:"direction"`
-	Category          string   `json:"category"`
-	StrategyType      string   `json:"strategy_type"`
-	EntryOrderType    string   `json:"entry_order_type"`
-	Leverage          int      `json:"leverage"`
-	MarginType        string   `json:"margin_type"`
-	HedgeMode         bool     `json:"hedge_mode"`
-	GridLevels        int      `json:"grid_levels"`
-	GridActive        int      `json:"grid_active"`
-	GridStepPct       float64  `json:"grid_step_pct"`
-	GridSizeUSDT      float64  `json:"grid_size_usdt"`
-	TPMode            string   `json:"tp_mode"`
-	TPPct             *float64 `json:"tp_pct"`
-	SLType            string   `json:"sl_type"`
-	SLPct             *float64 `json:"sl_pct"`
-	SignalFilter      bool     `json:"signal_filter"`
-	TrailingEnabled   bool     `json:"trailing_stop_enabled"`
-	TrailingActPct    float64  `json:"trailing_activation_pct"`
-	TrailingCallPct   float64  `json:"trailing_callback_pct"`
-	AfterStopMode     string   `json:"after_stop_mode"`
-	MaxCycles         int           `json:"max_cycles"`
-	PrioritySignal    string        `json:"priority_signal"`
-	ActivationSignals []botSignalRef `json:"activation_signals"`
-	SignalConfigs     []botSignalRef `json:"signal_configs"`
-	Steps []struct {
+	AutoAgreeBybitStockMetals bool           `json:"auto_agree_bybit_stock_metals"`
+	BybitStockMetalsAccountID string         `json:"bybit_stock_metals_account_id"`
+	Direction                 string         `json:"direction"`
+	Category                  string         `json:"category"`
+	StrategyType              string         `json:"strategy_type"`
+	EntryOrderType            string         `json:"entry_order_type"`
+	Leverage                  int            `json:"leverage"`
+	StructureSizeUSDT         *float64       `json:"structure_size_usdt"`
+	MarginType                string         `json:"margin_type"`
+	HedgeMode                 bool           `json:"hedge_mode"`
+	GridLevels                int            `json:"grid_levels"`
+	GridActive                int            `json:"grid_active"`
+	GridStepPct               float64        `json:"grid_step_pct"`
+	GridSizeUSDT              float64        `json:"grid_size_usdt"`
+	TPMode                    string         `json:"tp_mode"`
+	TPPct                     *float64       `json:"tp_pct"`
+	SLType                    string         `json:"sl_type"`
+	SLPct                     *float64       `json:"sl_pct"`
+	SignalFilter              bool           `json:"signal_filter"`
+	TrailingEnabled           bool           `json:"trailing_stop_enabled"`
+	TrailingActPct            float64        `json:"trailing_activation_pct"`
+	TrailingCallPct           float64        `json:"trailing_callback_pct"`
+	AfterStopMode             string         `json:"after_stop_mode"`
+	MaxCycles                 int            `json:"max_cycles"`
+	PrioritySignal            string         `json:"priority_signal"`
+	ActivationSignals         []botSignalRef `json:"activation_signals"`
+	SignalConfigs             []botSignalRef `json:"signal_configs"`
+	Steps                     []struct {
 		PriceMovePct float64 `json:"price_move_pct"`
 		SizePct      float64 `json:"size_pct"`
 		Lots         float64 `json:"lots"`
@@ -1197,13 +1229,13 @@ type botCfgJSON struct {
 
 	// RescueBot: опциональное частичное закрытие мейн-позиции за счёт накопленного
 	// хедж-PnL. Триггеры — указатели: nil = триггер выключен (AND по активным).
-	RescuePartialCloseEnabled        bool                  `json:"rescue_partial_close_enabled"`
-	RescueTriggerPriceMovePct        *float64              `json:"rescue_trigger_price_move_pct,omitempty"`
-	RescueTriggerHedgePriceMovePct   *float64              `json:"rescue_trigger_hedge_price_move_pct,omitempty"`
-	RescueTriggerPriceLevel          *float64              `json:"rescue_trigger_price_level,omitempty"`
-	RescueTriggerAccumulatedMinUsdt  *float64              `json:"rescue_trigger_accumulated_min_usdt,omitempty"`
-	RescueTriggerSignal              []rescueSignalTrigger `json:"rescue_trigger_signal,omitempty"`
-	RescueMinIntervalSec             int                   `json:"rescue_min_interval_sec"`
+	RescuePartialCloseEnabled       bool                  `json:"rescue_partial_close_enabled"`
+	RescueTriggerPriceMovePct       *float64              `json:"rescue_trigger_price_move_pct,omitempty"`
+	RescueTriggerHedgePriceMovePct  *float64              `json:"rescue_trigger_hedge_price_move_pct,omitempty"`
+	RescueTriggerPriceLevel         *float64              `json:"rescue_trigger_price_level,omitempty"`
+	RescueTriggerAccumulatedMinUsdt *float64              `json:"rescue_trigger_accumulated_min_usdt,omitempty"`
+	RescueTriggerSignal             []rescueSignalTrigger `json:"rescue_trigger_signal,omitempty"`
+	RescueMinIntervalSec            int                   `json:"rescue_min_interval_sec"`
 }
 
 // effectivePrioritySignal resolves the ranking key computeOpportunityScore should use:
@@ -1279,6 +1311,7 @@ func join(items []string) string {
 // botStrategyCols holds the computed strategy config columns shared by INSERT / reuse /
 // bind — a single source of truth so all three write identical config.
 type botStrategyCols struct {
+	bybitStockMetals                                           bool
 	category, tpMode, slType, marginType, stratType, entryType string
 	gridLevels, gridActive, leverage                           int
 	gridStep, gridSize, tpPct, slPct, safeZonePct              float64
@@ -1291,13 +1324,13 @@ type botStrategyCols struct {
 	maxCycles                                                  int
 
 	// ALS-only columns — see botCfgJSON's matching fields (bot_engine.go) for meaning.
-	alsThresholdsParam                  *string
+	alsThresholdsParam                   *string
 	unsafeHedgeMinPct, unsafeHedgeMaxPct float64
-	stopMarketSizeK                     float64
-	tpControlEnabled                    bool
-	initialStopBEPct                    *float64
-	alsStopCondPct, alsStopReplacePct   float64
-	alsExchangeOrders                   bool
+	stopMarketSizeK                      float64
+	tpControlEnabled                     bool
+	initialStopBEPct                     *float64
+	alsStopCondPct, alsStopReplacePct    float64
+	alsExchangeOrders                    bool
 }
 
 // computeBotStrategyCols applies defaults (same as strategyPayload.applyDefaults), raises
@@ -1375,10 +1408,12 @@ func (s *Server) computeBotStrategyCols(ctx context.Context, cfg botCfgJSON, sym
 		log.Printf("createBotStrategy %s/%s: loadAccountExchangeName error: %v (defaulting to bybit)", sym, category, exErr)
 		exchangeName = "bybit"
 	}
+	var bybitStockMetals bool
 	if pubInfo, perr := getPublicInstrumentInfoFor(ctx, exchangeName, category, sym); perr != nil {
 		log.Printf("createBotStrategy %s/%s: GetPublicInstrumentInfo error: %v (gridSize=%.4f)", sym, category, perr, gridSize)
 		return botStrategyCols{}, fmt.Errorf("символ %s не найден на %s: %w", sym, exchangeName, perr)
 	} else {
+		bybitStockMetals = exchangeName == "bybit" && category == "linear" && pubInfo.RequiresBybitStockMetalsAgreement()
 		log.Printf("createBotStrategy %s/%s: MinOrderUSDT=%.4f MinQty=%.6f gridSize=%.4f", sym, category, pubInfo.MinOrderUSDT, pubInfo.MinQty, gridSize)
 		if pubInfo.MinOrderUSDT > gridSize {
 			gridSize = math.Ceil(pubInfo.MinOrderUSDT*1.1*10) / 10 // 10% buffer above exchange minimum
@@ -1446,6 +1481,7 @@ func (s *Server) computeBotStrategyCols(ctx context.Context, cfg botCfgJSON, sym
 	signalFilter := false
 
 	return botStrategyCols{
+		bybitStockMetals:       bybitStockMetals,
 		category:               category,
 		tpMode:                 tpMode,
 		slType:                 slType,
@@ -1539,9 +1575,26 @@ func (s *Server) applyBotConfigToStrategy(ctx context.Context, db pgxExec, strat
 // covers. A unique partial index on hedged_strategy_id prevents two bots from hedging
 // the same main position; if the slot is already taken the INSERT is silently skipped.
 func (s *Server) createBotStrategy(ctx context.Context, b botEngineRow, cfg botCfgJSON, sym, dir string, leverageOverride int, hedgedStrategyID string, adoptJSON *string) (string, error) {
+	if _, ok := cfg.structureSignal(); ok {
+		return "", errors.New("structure bot requires a persisted breakout order")
+	}
+	var structureOccupied bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM bot_structure_trades WHERE account_id=$1 AND symbol=$2 AND state IN ('queued','submitting','live')
+	)`, b.accountID, sym).Scan(&structureOccupied); err != nil {
+		return "", err
+	}
+	if structureOccupied {
+		return "", errStructureConflict
+	}
 	cols, colsErr := s.computeBotStrategyCols(ctx, cfg, sym, b.accountID, leverageOverride)
 	if colsErr != nil {
 		return "", colsErr
+	}
+	if cols.bybitStockMetals && adoptJSON == nil {
+		if err := s.botStockMetalsAccess(ctx, b.id, b.accountID, nil, false); err != nil {
+			return "", err
+		}
 	}
 
 	// NULLIF converts empty hedgedStrategyID to NULL so the unique partial index
@@ -2416,6 +2469,10 @@ func (s *Server) processBotSymbol(ctx context.Context, exchange, symbol, interva
 			continue
 		}
 		if len(cfg.ActivationSignals) == 0 {
+			continue
+		}
+
+		if _, ok := cfg.structureSignal(); ok {
 			continue
 		}
 

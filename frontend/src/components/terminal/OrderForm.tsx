@@ -6,6 +6,7 @@ import { CoinPicker } from '../common/CoinPicker'
 import type { ActiveOrder } from '../../types'
 
 interface Props {
+  paper?: { exchange: string; place: typeof placeOrder; cancel: typeof cancelOrder }
   accountId: string
   symbol: string
   onSymbolChange: (sym: string) => void
@@ -18,7 +19,7 @@ interface Props {
 type Tab = 'Limit' | 'Market' | 'Conditional'
 type LogEntry = { text: string; status: 'pending' | 'ok' | 'error' }
 
-export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders, hedgeMode }: Props) {
+export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders, hedgeMode, paper }: Props) {
   const category = symbol.endsWith('USDT') || symbol.endsWith('USDC') ? 'linear' : 'inverse'
   const baseCoin = symbol.replace(/USDT|USDC|USD$/, '')
   const quoteCoin = symbol.endsWith('USDC') ? 'USDC' : 'USDT'
@@ -38,13 +39,14 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
   const [reduceOnly, setReduceOnly] = useState(false)
   const [loading, setLoading] = useState(false)
   const [log, setLog] = useState<LogEntry[]>([])
-  const [qtyStep, setQtyStep] = useState('1')
+  const [qtyStep, setQtyStep] = useState(paper ? '0.00000001' : '1')
   const [tickSize, setTickSize] = useState('0.01')
   // Which exchange accountId actually trades on — determines which exchange's precision
   // rules (qty_step/tick_size) are fetched below. Defaults to "bybit" (matches the
   // backend's /instrument-info default) until the account lookup resolves, so a slow
   // network doesn't leave rounding using some other, wrong, hardcoded guess.
-  const [accountExchange, setAccountExchange] = useState('bybit')
+  const [liveExchange, setAccountExchange] = useState('bybit')
+  const accountExchange = paper?.exchange ?? liveExchange
 
   const effectivePrice = useCallback(() => {
     if (tab === 'Limit' || (tab === 'Conditional' && condType === 'Limit'))
@@ -53,6 +55,7 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
   }, [tab, condType, price, lastPrice])
 
   useEffect(() => {
+    if (paper) return
     let cancelled = false
     listAccounts()
       .then(accs => {
@@ -62,7 +65,7 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
       })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [accountId])
+  }, [accountId, paper?.exchange])
 
   useEffect(() => {
     // Plan #4b/#4c: rounding against the right exchange's own tick/step is what fixes
@@ -138,7 +141,7 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
     const sideLabel = side === 'Buy' ? 'Buy / Long' : 'Sell / Short'
     addLog(`Размещение ${sideLabel}...`)
 
-    if (leverage) {
+    if (leverage && !paper) {
       const levRes = await setLeverage({ account_id: accountId, symbol, category, leverage })
       if (!levRes.ok) { resolveLog('error', `Плечо: ${levRes.message}`); setLoading(false); return }
     }
@@ -150,7 +153,7 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
     const finalPrice = price ? applyTick(parseFloat(price)) : price
     const finalTriggerPrice = triggerPrice ? applyTick(parseFloat(triggerPrice)) : triggerPrice
 
-    const res = await placeOrder({
+    const res = await (paper?.place ?? placeOrder)({
       account_id: accountId,
       symbol,
       category,
@@ -164,7 +167,7 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
       order_filter: tab === 'Conditional' ? 'StopOrder' : 'Order',
       time_in_force: tab === 'Limit' ? tif : undefined,
       reduce_only: reduceOnly,
-      position_idx: hedgeMode ? (side === 'Buy' ? 1 : 2) : 0,
+      position_idx: hedgeMode ? ((side === 'Buy') === (reduceOnly && !!paper) ? 2 : 1) : 0,
     })
 
     if (res.ok) {
@@ -177,7 +180,7 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
   }
 
   async function handleCancel(ord: ActiveOrder) {
-    await cancelOrder({
+    await (paper?.cancel ?? cancelOrder)({
       account_id: accountId,
       symbol: ord.symbol,
       category: ord.category,
@@ -246,9 +249,9 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
                     <label className="text-gray-500 dark:text-gray-400">Триггер</label>
-                    <div className="flex gap-1">
+                    <div className="flex gap-1" title={paper ? 'Симулятор проверяет триггер по закрытым свечам' : undefined}>
                       {['MarkPrice', 'LastPrice', 'IndexPrice'].map(opt => (
-                        <button key={opt} onClick={() => setTriggerBy(opt)}
+                        <button key={opt} disabled={!!paper} onClick={() => setTriggerBy(opt)}
                           className={`px-1.5 py-0.5 rounded text-xs ${triggerBy === opt ? 'bg-blue-500/20 text-blue-400' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}>
                           {opt === 'MarkPrice' ? 'Марк.' : opt === 'LastPrice' ? 'Посл.' : 'Индекс'}
                         </button>
@@ -296,7 +299,7 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
               <div className="flex items-center gap-1">
                 <span className="text-gray-500 dark:text-gray-400">TIF:</span>
                 {['GTC', 'IOC', 'FOK'].map(t => (
-                  <button key={t} onClick={() => setTif(t)}
+                  <button key={t} disabled={!!paper} title={paper ? 'Симулятор поддерживает только GTC' : undefined} onClick={() => setTif(t)}
                     className={`px-1.5 py-0.5 rounded text-xs ${tif === t ? 'bg-blue-500/20 text-blue-400' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}`}>
                     {t}
                   </button>
@@ -306,9 +309,9 @@ export function OrderForm({ accountId, symbol, onSymbolChange, lastPrice, orders
 
             <div className="flex items-center gap-2">
               <label className="text-gray-500 dark:text-gray-400 shrink-0">Плечо (x)</label>
-              <input value={leverage} onChange={e => setLev(e.target.value)} type="number" min="1" max="200" placeholder="авто"
+              <input value={paper ? '1' : leverage} disabled={!!paper} onChange={e => setLev(e.target.value)} type="number" min="1" max="200" placeholder="авто"
                 className="w-20 bg-gray-100 dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded px-2 py-1 font-mono text-xs focus:outline-none focus:border-blue-500" />
-              <span className="text-gray-400 dark:text-gray-500 text-[10px]">Пусто = не менять</span>
+              <span className="text-gray-400 dark:text-gray-500 text-[10px]">{paper ? 'Фиксированное плечо' : 'Пусто = не менять'}</span>
             </div>
 
             <label className="flex items-center gap-2 cursor-pointer">

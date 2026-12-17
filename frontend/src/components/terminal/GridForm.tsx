@@ -6,6 +6,7 @@ import { CoinPicker } from '../common/CoinPicker'
 
 interface Props {
   accountId: string
+  transport?: { exchange: string; place: typeof placeOrder }
   symbol: string
   onSymbolChange: (sym: string) => void
   hedgeMode: boolean
@@ -15,7 +16,7 @@ interface Props {
 
 type Direction = 'buy' | 'sell' | 'both'
 
-export function GridForm({ accountId, symbol, onSymbolChange, hedgeMode, lastPrice }: Props) {
+export function GridForm({ accountId, symbol, onSymbolChange, hedgeMode, lastPrice, transport }: Props) {
   const [open, setOpen] = useState(false)
   const [basePrice, setBasePrice] = useState('')
   const [step, setStep] = useState('')
@@ -29,11 +30,13 @@ export function GridForm({ accountId, symbol, onSymbolChange, hedgeMode, lastPri
   const [tickSize, setTickSize] = useState('0.01')
   // Defaults to "bybit" (matches the backend's /instrument-info default) until the
   // account lookup below resolves — see OrderForm.tsx's identical pattern.
-  const [accountExchange, setAccountExchange] = useState('bybit')
+  const [liveExchange, setAccountExchange] = useState('bybit')
+  const accountExchange = transport?.exchange ?? liveExchange
 
   const category = symbol.endsWith('USDT') || symbol.endsWith('USDC') ? 'linear' : 'inverse'
 
   useEffect(() => {
+    if (transport) return
     let cancelled = false
     listAccounts()
       .then(accs => {
@@ -43,7 +46,7 @@ export function GridForm({ accountId, symbol, onSymbolChange, hedgeMode, lastPri
       })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [accountId])
+  }, [accountId, transport?.exchange])
 
   useEffect(() => {
     // Plan #4b/#4c: was always a direct, hardcoded fetch to Bybit's public API,
@@ -100,7 +103,7 @@ export function GridForm({ accountId, symbol, onSymbolChange, hedgeMode, lastPri
     for (const o of allOrders) {
       const qty = roundQty(parseFloat(sizeUsdt) / o.price)
       try {
-        const res = await placeOrder({
+        const res = await (transport?.place ?? placeOrder)({
           account_id: accountId,
           symbol,
           category,

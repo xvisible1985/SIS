@@ -125,7 +125,11 @@ export interface CustomSignalComponent {
   params: Record<string, unknown>
 }
 
+export type SignalCardStyle = 'standard' | 'compact' | 'accent'
+
 export interface CustomSignal {
+  card_style?: SignalCardStyle
+  pinned?: boolean
   id: string
   name: string
   badge: string
@@ -195,10 +199,12 @@ export interface Position {
   // Trailing stop fields (populated from Bybit WS when trailing stop is active)
   trailingStop?: string  // callback distance in price units; "0" or "" = not set
   activePrice?: string   // price at which trailing activates; "0" or "" = not set
+  takeProfit?: string
   stopLoss?: string      // current trailing stop level once activated; "0" or "" = not set
 }
 
 export interface ActiveOrder {
+  stopOrderType?: string
   orderId: string
   orderLinkId: string
   symbol: string
@@ -303,7 +309,16 @@ export interface GridStep {
   signal_key?: string
 }
 
+export interface StructureTradePlan {
+  stop_price: number
+  take_profit_price?: number
+  fill_price?: number
+  fill_qty?: number
+  close_requested?: boolean
+}
+
 export interface Strategy {
+  archive_candidate?: boolean
   id: string
   account_id: string
   symbol: string
@@ -323,8 +338,9 @@ export interface Strategy {
   leverage: number
   margin_type: 'isolated' | 'cross'
   hedge_mode: boolean
-  strategy_type: 'grid' | 'matrix' | 'manual' | 'als'
-  entry_order_type: 'limit' | 'stop_market'
+  strategy_type: 'grid' | 'matrix' | 'manual' | 'als' | 'structure'
+  entry_order_type: 'limit' | 'stop_market' | 'market'
+  structure?: StructureTradePlan
   signal_configs: SignalConfig[]
   steps: GridStep[] | null
   matrix_levels?: MatrixLevel[] | null
@@ -391,6 +407,7 @@ export interface StrategyEvent {
 }
 
 export interface StrategyState {
+  structure?: StructureTradePlan
   cycle_num: number
   start_price: number
   tp_order_id: string
@@ -412,7 +429,25 @@ export interface StrategyState {
   relative_preview_counter?: MatrixRelativePreview | null
 }
 
+export interface HedgeActivationCheck {
+  symbol: string
+  main_direction: string
+  hedge_direction: string
+  checked_at: string
+  result: string
+  threshold_result: string
+  threshold_type: number
+  threshold?: number
+  actual?: number
+  unit?: string
+  signals?: { name: string; timeframe?: string }[]
+  signal_state?: string
+  signal_timeframe?: string
+  required_signal?: string
+}
+
 export interface HedgeSession {
+  activation_check?: HedgeActivationCheck
   id:                   string
   bot_id:               string
   main_strategy_id:     string | null

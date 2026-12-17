@@ -5,14 +5,16 @@ interface WalletState {
   available: number | null
 }
 
-export function useWalletWs(accountId: string | null): WalletState {
-  const [state, setState] = useState<WalletState>({ equity: null, available: null })
+export function useWalletWs(accountId: string | null, authToken: string | null): WalletState {
+  const [state, setState] = useState<{ accountId: string | null; wallet: WalletState }>({
+    accountId: null, wallet: { equity: null, available: null },
+  })
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const unmountedRef = useRef(false)
 
   const connect = useCallback(() => {
-    if (!accountId || unmountedRef.current) return
+    if (!accountId || !authToken || unmountedRef.current) return
 
     if (wsRef.current) {
       const old = wsRef.current
@@ -24,9 +26,9 @@ export function useWalletWs(accountId: string | null): WalletState {
       wsRef.current = null
     }
 
-    const token = localStorage.getItem('token') ?? ''
+    const token = authToken ?? ''
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const url = `${proto}//${window.location.host}/ws/trader/positions?token=${encodeURIComponent(token)}&account_id=${accountId}`
+    const url = `${proto}//${window.location.host}/ws/trader/positions?token=${encodeURIComponent(token)}&account_id=${encodeURIComponent(accountId)}&wallet_refresh=1`
 
     const ws = new WebSocket(url)
     wsRef.current = ws
@@ -35,10 +37,14 @@ export function useWalletWs(accountId: string | null): WalletState {
       try {
         const msg = JSON.parse(evt.data as string)
         if (msg.type === 'wallet') {
-          setState(prev => ({
-            equity:    typeof msg.equity    === 'number' ? msg.equity    : prev.equity,
-            available: typeof msg.availableBalance === 'number' ? msg.availableBalance : prev.available,
-          }))
+          if (wsRef.current !== ws) return
+          setState(prev => {
+            const old = prev.accountId === accountId ? prev.wallet : { equity: null, available: null }
+            return { accountId, wallet: {
+              equity: Number.isFinite(msg.equity) ? msg.equity : old.equity,
+              available: Number.isFinite(msg.availableBalance) ? msg.availableBalance : old.available,
+            } }
+          })
         }
       } catch { /* ignore */ }
     }
@@ -51,11 +57,11 @@ export function useWalletWs(accountId: string | null): WalletState {
     ws.onerror = () => {
       ws.close()
     }
-  }, [accountId])
+  }, [accountId, authToken])
 
   useEffect(() => {
     unmountedRef.current = false
-    setState({ equity: null, available: null })
+    setState({ accountId: null, wallet: { equity: null, available: null } })
     connect()
     return () => {
       unmountedRef.current = true
@@ -71,5 +77,5 @@ export function useWalletWs(accountId: string | null): WalletState {
     }
   }, [connect])
 
-  return state
+  return state.accountId === accountId ? state.wallet : { equity: null, available: null }
 }

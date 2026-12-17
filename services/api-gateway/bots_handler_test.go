@@ -290,6 +290,11 @@ func TestForkBot(t *testing.T) {
 	srcID := createTestBot(t, s, authorID, "Fork Source", true)
 	defer s.pool.Exec(context.Background(), "DELETE FROM bots WHERE id=$1", srcID)
 	forkerAcctID := createTestAccountLabeled(t, s, forkerID, "forker-acct")
+	testContext := context.Background()
+	if _, err := s.pool.Exec(testContext, `UPDATE bots SET strategy_config =
+		jsonb_build_object('auto_agree_bybit_stock_metals', true, 'bybit_stock_metals_account_id', $2::text) WHERE id=$1`, srcID, forkerAcctID); err != nil {
+		t.Fatal(err)
+	}
 
 	// Deploy first
 	rec := httptest.NewRecorder()
@@ -301,6 +306,17 @@ func TestForkBot(t *testing.T) {
 	json.NewDecoder(rec.Body).Decode(&depBot)
 	depID := depBot["id"].(string)
 	defer s.pool.Exec(context.Background(), "DELETE FROM bots WHERE id=$1", depID)
+	var config []byte
+	if err := s.pool.QueryRow(testContext, "UPDATE bots SET is_fork=false WHERE id=$1 RETURNING strategy_config", depID).Scan(&config); err != nil {
+		t.Fatal(err)
+	}
+	var copied map[string]json.RawMessage
+	if err := json.Unmarshal(config, &copied); err != nil {
+		t.Fatal(err)
+	}
+	if copied["auto_agree_bybit_stock_metals"] != nil || copied["bybit_stock_metals_account_id"] != nil {
+		t.Fatal("public bot copied account consent")
+	}
 
 	// Fork
 	rec2 := httptest.NewRecorder()

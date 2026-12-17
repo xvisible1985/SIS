@@ -370,7 +370,23 @@ export function MatrixBotForm({ bot, onSubmit, onClose, mode = 'user', takenSymb
     }
   };
 
+  const settingsKey = JSON.stringify([name, description, fullDescription, isPublic, whitelist, blacklist, config, aboveLevels, belowLevels, maxStrategies, maxLongStrategies, maxShortStrategies, maxMarginUsdt, maxSymConsecutiveRuns, selectedAccountId, autoMode]);
+  const initialSettings = useRef(settingsKey);
   const handleSubmit = async () => {
+    if (bot &&
+        avatarUrl !== (bot.avatarUrl ?? '') && settingsKey === initialSettings.current) {
+      setSubmitting(true);
+      setSubmitError(null);
+      try {
+        await onSubmit({ name: bot.name, avatarUrl });
+        onClose();
+      } catch (error) {
+        setSubmitError(error instanceof Error ? error.message : 'Не удалось сохранить иконку');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     if (!name.trim()) return;
     if (bot && (bot.tradesTotal ?? 0) > 0) {
       setShowResetStatsConfirm(true);

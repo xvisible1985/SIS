@@ -8,6 +8,8 @@ import { getBotKindMeta } from '../../features/bots/botKindMeta'
 
 interface Props {
   accountId: string
+  positionSource?: (position: Position) => string | undefined
+  onClosePosition?: (position: Position) => Promise<void>
   positions: Position[]
   onSelect: (symbol: string) => void
   loading: boolean
@@ -72,7 +74,7 @@ function getPositionOwner(
   return { name: `${name} (удал.)`, botKind: null, fromLog: true }
 }
 
-export function PositionsTable({ accountId, positions, onSelect, loading, tickerPrices, strategies, compact }: Props) {
+export function PositionsTable({ accountId, positions, onSelect, loading, tickerPrices, strategies, compact, onClosePosition, positionSource }: Props) {
   const cell = compact ? 'px-0.5 py-1.5' : 'px-3 py-2'
   const [closing, setClosing] = useState(false)
   const [confirm, setConfirm] = useState<CloseConfirm | null>(null)
@@ -83,11 +85,11 @@ export function PositionsTable({ accountId, positions, onSelect, loading, ticker
   const menuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (!accountId) return
+    if (!accountId || onClosePosition) return
     apiClient.get<SourceLogEntry[]>('/positions/source-log')
       .then(r => setSourceLog(Array.isArray(r.data) ? r.data : []))
       .catch(() => {})
-  }, [accountId])
+  }, [accountId, onClosePosition])
 
   useEffect(() => {
     if (!contextMenu) return
@@ -110,7 +112,8 @@ export function PositionsTable({ accountId, positions, onSelect, loading, ticker
     if (!confirm) return
     setClosing(true)
     try {
-      await placeOrder({
+      if (onClosePosition) await onClosePosition(confirm.pos)
+      else await placeOrder({
         account_id: confirm.accountId,
         symbol: confirm.pos.symbol,
         category: confirm.pos.category,
@@ -269,6 +272,7 @@ export function PositionsTable({ accountId, positions, onSelect, loading, ticker
         </thead>
         <tbody>
           {positions.map(pos => {
+            const source = positionSource?.(pos)
             const posKey = `${pos.symbol}-${pos.side}`
             const entry = parseFloat(pos.entryPrice)
             const size = parseFloat(pos.size)
@@ -282,9 +286,9 @@ export function PositionsTable({ accountId, positions, onSelect, loading, ticker
             const ownerMeta = owner?.botKind ? getBotKindMeta(owner.botKind) : null
             return (
               <tr
-                key={posKey}
+                key={`${posKey}-${pos.positionIdx}-${source ?? 'manual'}`}
                 onClick={() => onSelect(pos.symbol)}
-                onContextMenu={e => { e.preventDefault(); setContextMenu({ pos, x: e.clientX, y: e.clientY }) }}
+                onContextMenu={onClosePosition ? undefined : e => { e.preventDefault(); setContextMenu({ pos, x: e.clientX, y: e.clientY }) }}
                 className="border-b border-gray-200 dark:border-gray-700/50 hover:bg-gray-100 dark:hover:bg-gray-800/60 transition-colors cursor-pointer"
               >
                 <td className={`${cell} font-mono font-medium`}>
@@ -301,12 +305,14 @@ export function PositionsTable({ accountId, positions, onSelect, loading, ticker
                 <td className={`${cell} text-left font-mono`}>{pos.sizeUsdt.toFixed(2)} <span className={`text-gray-500 dark:text-gray-400 ${compact ? 'text-[8px] block' : 'text-[10px]'}`}>USDT</span></td>
                 {!compact && <td className={`${cell} text-left font-mono`}>{entry.toFixed(2)}</td>}
                 {!compact && <td className={`${cell} text-left font-mono`}>{mark.toFixed(2)}</td>}
-                <td className={`${cell} text-left font-mono font-medium ${pnl >= 0 ? 'text-green-500' : 'text-red-500'}`}>
-                  {pnl >= 0 ? '+' : ''}{pnl.toFixed(compact ? 2 : 4)} <span className={`text-gray-500 dark:text-gray-400 font-normal${compact ? ' block' : ''}`}>({pnlPct.toFixed(2)}%)</span>
+                <td className={`${cell} text-left font-mono font-medium ${!Number.isFinite(pnl) ? 'text-slate-500' : pnl >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+                  {Number.isFinite(pnl) ? <>
+                    {pnl >= 0 ? '+' : ''}{pnl.toFixed(compact ? 2 : 4)} <span className={`text-gray-500 dark:text-gray-400 font-normal${compact ? ' block' : ''}`}>({pnlPct.toFixed(2)}%)</span>
+                  </> : '—'}
                 </td>
                 <td className={`${cell} text-left font-mono`}>{pos.leverage}x</td>
                 <td className={`${cell} text-left`}>
-                  {creatingFor === posKey ? (
+                  {source ? <span className="text-xs text-blue-300">{source}</span> : creatingFor === posKey ? (
                     <span className="text-[10px] text-blue-400 animate-pulse">создаём...</span>
                   ) : owner ? (
                     ownerMeta ? (
@@ -329,8 +335,10 @@ export function PositionsTable({ accountId, positions, onSelect, loading, ticker
                 </td>
                 <td className={`${cell} text-right`} onClick={e => e.stopPropagation()}>
                   <button
+                    disabled={!!source}
+                    title={source ? "Позицией управляет AI-Bot" : undefined}
                     onClick={() => handleCloseClick(pos)}
-                    className={`${compact ? 'text-[9px] px-1' : 'text-[10px] px-2'} py-0.5 rounded bg-red-500/20 text-red-400 hover:bg-red-500/30 transition-colors`}
+                    className={`${compact ? 'text-[9px] px-1' : 'text-[10px] px-2'} py-0.5 rounded bg-red-500/20 text-red-400 hover:bg-red-500/30 transition-colors disabled:opacity-40`}
                   >
                     Закрыть
                   </button>

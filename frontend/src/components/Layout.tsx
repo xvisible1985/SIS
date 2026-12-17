@@ -2,13 +2,14 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import { useTheme } from '../hooks/useTheme'
 import { listAccounts, getAccountBalance, getAccountPositions, isServerUnavailable } from '../api/accounts'
+import { apiClient } from '../api/client'
+import type { PaperAccount } from './PaperAccounts'
 import { getProfile } from '../api/account'
 import { Sidebar } from './Sidebar'
 import { MobileNav } from './MobileNav'
 import { DepositModal } from './DepositModal'
 import { AdminUserPickerBar } from './AdminUserPickerBar'
 import { useSelectedAccount } from '../contexts/AccountContext'
-import { useWalletWs } from '../hooks/useWalletWs'
 import { isImpersonating } from '../contexts/ImpersonationContext'
 import type { ExchangeAccount } from '../types'
 import { useState, useEffect, type ReactNode } from 'react'
@@ -19,11 +20,38 @@ export function Layout({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
   const { theme, toggle } = useTheme()
 
-  const { selectedAccountId, setSelectedAccountId } = useSelectedAccount()
+  const { selectedAccountId, setSelectedAccountId, selectedPaperId, setSelectedPaperId, liveEquity, equityPending, publishEquitySnapshot } = useSelectedAccount()
+  const [paperAccounts, setPaperAccounts] = useState<PaperAccount[]>([])
+  const paper = paperAccounts.find(account => account.id === selectedPaperId)
+  const [paperLedger, setPaperLedger] = useState<{ id: string; balance: number }>()
+  useEffect(() => {
+    if (!selectedPaperId) return
+    const controller = new AbortController()
+    const refresh = () => apiClient.get<{ deposit: number; realized: number }>(
+      '/paper-accounts/' + encodeURIComponent(selectedPaperId) + '/trading', { signal: controller.signal },
+    ).then(({ data }) => {
+      if (!controller.signal.aborted) setPaperLedger({ id: selectedPaperId, balance: data.deposit + data.realized })
+    }).catch(() => {})
+    void refresh()
+    const timer = window.setInterval(refresh, 15_000)
+    return () => { controller.abort(); window.clearInterval(timer) }
+  }, [selectedPaperId])
+  useEffect(() => {
+    const controller = new AbortController()
+    const refresh = () => apiClient.get<PaperAccount[]>('/paper-accounts', { signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setPaperAccounts(data) })
+      .catch(() => {})
+    void refresh()
+    const timer = window.setInterval(refresh, 15000)
+    window.addEventListener('paper-accounts-changed', refresh)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      window.removeEventListener('paper-accounts-changed', refresh)
+    }
+  }, [])
   const [accounts, setAccounts] = useState<ExchangeAccount[]>([])
-  const [equity, setEquity] = useState(0)
   const [serverUnavailable, setServerUnavailable] = useState(false)
-  const wallet = useWalletWs(selectedAccountId)
   const [pnl24h, setPnl24h] = useState({ percent: 0, usd: 0 })
   const [has24hData, setHas24hData] = useState(false)
   const [novabotBalance, setNovabotBalance] = useState(0)
@@ -57,7 +85,7 @@ export function Layout({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    if (!selectedAccountId) return
+    if (!selectedAccountId || selectedPaperId) return
     let cancelled = false
     let retry: ReturnType<typeof setTimeout> | undefined
     setServerUnavailable(false)
@@ -73,7 +101,9 @@ export function Layout({ children }: { children: ReactNode }) {
       setServerUnavailable(down)
       if (down) retry = setTimeout(load, 15000)
       if (balanceRes.ok && balanceRes.equity != null) {
-        setEquity(balanceRes.equity)
+        publishEquitySnapshot(selectedAccountId, balanceRes.equity,
+          balanceRes.equity_change_usd != null && balanceRes.equity_change_percent != null
+            ? { usd: balanceRes.equity_change_usd, pct: balanceRes.equity_change_percent } : undefined)
         if (balanceRes.equity_change_percent != null && balanceRes.equity_change_usd != null) {
           setPnl24h({ percent: balanceRes.equity_change_percent, usd: balanceRes.equity_change_usd })
           setHas24hData(true)
@@ -94,15 +124,11 @@ export function Layout({ children }: { children: ReactNode }) {
 
     load()
     return () => { cancelled = true; if (retry) clearTimeout(retry) }
-  }, [selectedAccountId])
+  }, [selectedAccountId, selectedPaperId, publishEquitySnapshot])
 
-  // Keep equity in sync with live WS wallet updates (overrides the REST snapshot)
   useEffect(() => {
-    if (wallet.equity != null && wallet.equity > 0) {
-      setEquity(wallet.equity)
-      setServerUnavailable(false)
-    }
-  }, [wallet.equity])
+    if (liveEquity != null) setServerUnavailable(false)
+  }, [liveEquity])
 
   const selectedAccount = accounts.find(a => a.id === selectedAccountId)
 
@@ -122,7 +148,12 @@ export function Layout({ children }: { children: ReactNode }) {
       <div className="hidden h-full md:flex">
         <Sidebar
           version="v0.1.0"
-          account={selectedAccount
+          account={selectedPaperId ? {
+            exchangeBadge: paper?.exchange[0]?.toUpperCase() ?? '?',
+            name: paper?.label ?? 'Аккаунт',
+            exchange: paper?.exchange ?? '',
+            status: 'виртуальный',
+          } : selectedAccount
             ? {
                 exchangeBadge: selectedAccount.exchange[0]?.toUpperCase() ?? 'B',
                 name: selectedAccount.label,
@@ -135,24 +166,35 @@ export function Layout({ children }: { children: ReactNode }) {
               }
             : { exchangeBadge: '?', name: 'Нет аккаунта', exchange: 'Bybit', status: 'отключено' }
           }
-          pickerAccounts={accounts.map(a => ({
+          pickerAccounts={[...accounts.map(a => ({
             id: a.id,
             exchangeBadge: a.exchange[0]?.toUpperCase() ?? '?',
             name: a.label,
             exchange: a.exchange,
-          }))}
-          selectedAccountId={selectedAccountId}
-          equity={equity}
-          serverUnavailable={serverUnavailable}
-          pnl24h={pnl24h}
-          has24hData={has24hData}
+          })), ...paperAccounts.map(a => ({
+            id: a.id, exchangeBadge: 'B', name: a.label, exchange: a.exchange, virtual: true,
+          }))]}
+          selectedAccountId={selectedPaperId || selectedAccountId}
+          equity={selectedPaperId
+            ? (paperLedger?.id === selectedPaperId ? paperLedger.balance : (paper?.initial_balance ?? 0) + (paper?.bot_state.realized ?? 0)) + (paper?.bot_state.unrealized ?? 0)
+            : liveEquity}
+          equityPending={!selectedPaperId && equityPending}
+          serverUnavailable={!selectedPaperId && serverUnavailable}
+          pnl24h={selectedPaperId ? {
+            usd: paper?.bot_state.unrealized ?? 0,
+            percent: paper && paper.initial_balance > 0 ? 100 * paper.bot_state.unrealized / paper.initial_balance : 0,
+          } : pnl24h}
+          has24hData={!selectedPaperId && has24hData}
           spark={[0, 0]}
           novabotBalance={novabotBalance}
           user={{ initials: userInitials, name: userName, email: userEmail }}
-          noActiveAccounts={accounts.length === 0}
+          noActiveAccounts={accounts.length + paperAccounts.length === 0}
           counters={{ accounts: accounts.length }}
           isAdmin={isAdmin}
-          onSelectAccount={(id) => setSelectedAccountId(id)}
+          onSelectAccount={(id) => {
+            if (paperAccounts.some(account => account.id === id)) setSelectedPaperId(id)
+            else { setSelectedPaperId(''); setSelectedAccountId(id) }
+          }}
           onTopUp={() => setDepositOpen(true)}
           onOpenSettings={() => navigate('/account')}
           onLogout={handleLogout}

@@ -36,6 +36,10 @@ type Engine struct {
 	// OnMainTpClosed is called when a strategy cycle closes at TP.
 	// Injected by the hedge engine to trigger flip logic.
 	OnMainTpClosed func(ctx context.Context, strategyID string)
+
+	// BotStockMetalsAccess checks account-bound consent and optionally accepts the agreement.
+	// Set before starting the engine.
+	BotStockMetalsAccess func(ctx context.Context, botID, accountID string, ex trader.Exchange, sign bool) error
 }
 
 // SetSignalEngine wires the signal engine into the strategy engine so runners
@@ -253,6 +257,7 @@ func (e *Engine) loadStrategy(ctx context.Context, s Strategy) {
 		}
 		runCtx, cancel := context.WithCancel(context.Background())
 		runner = newAccountRunnerWithExchange(s.AccountID, info.accountLabel, info.ownerUsername, info.creds, e.pool, e.signalEngine, e, cancel, info.exchange)
+		runner.matrixBalancePause = info.matrixBalancePause
 		e.runners[s.AccountID] = runner
 		e.mu.Unlock()
 		go runner.run(runCtx)
@@ -733,7 +738,7 @@ func (e *Engine) GetSignalValues(strategyID string) map[string]float64 {
 			}
 		}
 		sigCfgs := runner.resolveSignalConfigs(configs)
-		return runner.signalEngine.QueryValues(symbol, tf, sigCfgs)
+		return runner.signalEngine.CachedValues(symbol, tf, sigCfgs)
 	}
 	return nil
 }
@@ -747,23 +752,25 @@ func (e *Engine) GetAccountRunner(accountID string) *AccountRunner {
 }
 
 type accountInfo struct {
-	creds         trader.Credentials
-	exchange      string
-	accountLabel  string
-	ownerUsername string
+	creds              trader.Credentials
+	exchange           string
+	accountLabel       string
+	ownerUsername      string
+	matrixBalancePause *matrixBalancePause
 }
 
 func (e *Engine) loadAccountInfo(ctx context.Context, accountID string) (accountInfo, error) {
 	var apiKeyEnc, secretEnc, exchangeName, label string
 	var username *string
 	var whitelistedIPs []string
+	var pauseJSON []byte
 	if err := e.pool.QueryRow(ctx,
 		`SELECT ea.api_key_enc, ea.secret_enc, ea.exchange, ea.label, ea.whitelisted_ips,
-		        NULLIF(COALESCE(u.username, ''), '')
+		        NULLIF(COALESCE(u.username, ''), ''), ea.matrix_entry_balance_pause
 		 FROM exchange_accounts ea
 		 JOIN users u ON u.id = ea.owner_id
 		 WHERE ea.id = $1`, accountID,
-	).Scan(&apiKeyEnc, &secretEnc, &exchangeName, &label, &whitelistedIPs, &username); err != nil {
+	).Scan(&apiKeyEnc, &secretEnc, &exchangeName, &label, &whitelistedIPs, &username, &pauseJSON); err != nil {
 		return accountInfo{}, err
 	}
 	apiKey, err := crypto.Decrypt(apiKeyEnc, e.encKey)
@@ -778,11 +785,18 @@ func (e *Engine) loadAccountInfo(ctx context.Context, accountID string) (account
 	if username != nil {
 		un = *username
 	}
+	var pause *matrixBalancePause
+	if len(pauseJSON) > 0 {
+		if err := json.Unmarshal(pauseJSON, &pause); err != nil {
+			return accountInfo{}, fmt.Errorf("decode Matrix balance pause: %w", err)
+		}
+	}
 	return accountInfo{
-		creds:         trader.Credentials{APIKey: apiKey, SecretKey: secret, AccountID: accountID, WhitelistedIPs: whitelistedIPs},
-		exchange:      exchangeName,
-		accountLabel:  label,
-		ownerUsername: un,
+		matrixBalancePause: pause,
+		creds:              trader.Credentials{APIKey: apiKey, SecretKey: secret, AccountID: accountID, WhitelistedIPs: whitelistedIPs},
+		exchange:           exchangeName,
+		accountLabel:       label,
+		ownerUsername:      un,
 	}, nil
 }
 
@@ -894,7 +908,7 @@ type AccountRunner struct {
 	mu            sync.RWMutex
 	strategies    map[string]*StrategyRunner
 	orderIndex    map[string]orderRef // exchangeOrderID → ref
-	tradeStream *trader.TradeStream
+	tradeStream   *trader.TradeStream
 	// exchange is the resolved Exchange implementation for this account (Bybit or
 	// Binance) — added by Plan #4a, now read throughout pkg/strategy (Plan #4b-#4d
 	// migrated every remaining Bybit-only free-function call site onto it).
@@ -905,8 +919,8 @@ type AccountRunner struct {
 	// to skip starting them for a non-Bybit account instead of spamming failed-auth
 	// reconnect attempts against the wrong exchange forever.
 	exchangeName string
-	cancel      context.CancelFunc
-	reconcileMu sync.Mutex
+	cancel       context.CancelFunc
+	reconcileMu  sync.Mutex
 
 	// positions caches the latest position size (in coins) from private WS events.
 	// posAvgEntry caches the exchange avg entry price for the same position.
@@ -935,8 +949,10 @@ type AccountRunner struct {
 
 	// riskMu guards risk (see risk.go): equity/mmRate/thresholds refreshed periodically
 	// by runRiskMonitorLoop, read synchronously by placeMatrixLevel on every new entry.
-	riskMu sync.RWMutex
-	risk   accountRiskState
+	riskMu             sync.RWMutex
+	risk               accountRiskState
+	entryBalanceMu     sync.RWMutex
+	matrixBalancePause *matrixBalancePause
 }
 
 // ResolveExchange builds the trader.Exchange implementation for one account, based on
@@ -1110,6 +1126,7 @@ func (ar *AccountRunner) run(ctx context.Context) {
 	// goroutine lifecycle per account (see wireBinanceTradeStream's doc comment for why
 	// ResolveExchange itself can't do this).
 	if ar.exchangeName == "binance" {
+		go ar.seedPositionCache(ctx)
 		if stream := wireBinanceTradeStream(ar.exchange, ar.creds); stream != nil {
 			go safeLoop(ctx, "binanceTradeStream/"+ar.accountID, stream.Run)
 		}
@@ -1599,6 +1616,14 @@ func (ar *AccountRunner) seedPositionCache(ctx context.Context) {
 func (ar *AccountRunner) applyPositionSnapshot(positions []trader.Position) {
 	ar.posMu.Lock()
 	defer ar.posMu.Unlock()
+	// Binance supplies a complete REST snapshot and omits closed positions.
+	// Bybit also receives position deltas over WebSocket and keeps merge semantics.
+	if ar.exchangeName == "binance" {
+		clear(ar.positions)
+		clear(ar.posAvgEntry)
+		clear(ar.posAvgEntrySize)
+		clear(ar.posLeverage)
+	}
 	for _, p := range positions {
 		size, _ := strconv.ParseFloat(p.Size, 64)
 		if size == 0 {

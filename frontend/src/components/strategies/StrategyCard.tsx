@@ -1,9 +1,10 @@
+import { StrategyHeading } from './StrategyHeading'
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { Calendar, Shield } from 'lucide-react'
 import { setSignalChartIntent } from '../../stores/signalChartStore'
-import { getStrategyState, getStrategyEvents, setStrategyStatus, deleteStrategy, updateStrategy, detachFromBot, addBotBlacklist } from '../../api/strategies'
+import { getStrategyState, getStrategyEvents, requestStructureClose, setStrategyStatus, deleteStrategy, updateStrategy, detachFromBot, addBotBlacklist } from '../../api/strategies'
 import { placeOrder } from '../../api/trader'
 import { ClosePositionModal, makeCloseConfirm, type CloseConfirm } from '../common/ClosePositionModal'
 import { useStrategyEventsWs } from '../../hooks/useStrategyEventsWs'
@@ -21,7 +22,9 @@ interface LiveSignal {
 }
 
 interface Props {
+  avatar?: string | null
   strategy: Strategy
+  snapshot?: { state: StrategyState; events: StrategyEvent[] }
   accounts: ExchangeAccount[]
   orders: ActiveOrder[]
   positions?: Position[]
@@ -362,6 +365,12 @@ function inferSignalDir(sc: { name: string; params?: Record<string, unknown> }):
 }
 
 // ── helpers ────────────────────────────────────────────────────────────────────
+const structureNumberFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 20 })
+
+function formatStructureNumber(value?: number) {
+  return value != null && Number.isFinite(value) && value > 0 ? structureNumberFormat.format(value) : '—'
+}
+
 function relTime(iso: string) {
   const d = (Date.now() - new Date(iso).getTime()) / 1000
   if (d < 60)    return `${Math.round(d)}с`
@@ -385,9 +394,17 @@ function logLvlStyle(lvl: string) {
 }
 
 // ── main component ─────────────────────────────────────────────────────────────
-export function StrategyCard({ strategy: s, accounts, orders, positions, tickerPrices, onEdit, onChanged, selected, onSelect, bulkMode, selectedCount, onBulkStatus, onBulkDelete, onBulkClose, isOpen, onToggleOpen, liveSignal, hedgeWatcherCount, hasActiveHedge, isHedgeItself, onOpenDetail }: Props) {
+export function StrategyCard({ avatar, strategy: s, accounts, orders, positions, tickerPrices, onEdit, onChanged, selected, onSelect, bulkMode, selectedCount, onBulkStatus, onBulkDelete, onBulkClose, isOpen, onToggleOpen, liveSignal, hedgeWatcherCount, hasActiveHedge, isHedgeItself, onOpenDetail, snapshot }: Props) {
   const navigate = useNavigate()
-  const [cs, setCs] = useState<CardState>({ state: null, events: [], eventTotal: 0, loading: false, acting: false, actionError: null })
+  const [liveState, setCs] = useState<CardState>({ state: null, events: [], eventTotal: 0, loading: false, acting: false, actionError: null })
+  const cs = snapshot ? { ...liveState, state: snapshot.state, events: snapshot.events, eventTotal: snapshot.events.length } : liveState
+  const isStructure = s.strategy_type === 'structure'
+  function editSettings() {
+    onSelect?.(s)
+    onEdit(s, cs.state?.levels.filter(l => l.status === 'filled').length ?? 0)
+  }
+  // The list keeps receiving current trade data while the expanded card's state is a snapshot.
+  const structure = { ...cs.state?.structure, ...s.structure }
   const [localEvents, setLocalEvents] = useState<StrategyEvent[] | null>(null)
   const [copiedLogIdx, setCopiedLogIdx] = useState<number | null>(null)
   const [logOpen, setLogOpen] = useState(false)
@@ -397,13 +414,17 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
 
   // reload log when filter/date changes (only when card is open)
   useEffect(() => {
-    if (!isOpen || !s.id) return
-    loadLog(true)
+    if (snapshot || !isOpen || !s.id) return
+    void loadLog(true).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [logFilter, logDate, isOpen, s.id])
 
   const [closeConfirm, setCloseConfirm] = useState<CloseConfirm | null>(null)
   const [closing, setClosing] = useState(false)
+  const [confirmStructureClose, setConfirmStructureClose] = useState(false)
+  const [structureCloseAccepted, setStructureCloseAccepted] = useState(false)
+  const [structureCloseError, setStructureCloseError] = useState<string | null>(null)
+  const structureClosePending = structureCloseAccepted || structure.close_requested === true
   const [deleteConfirm, setDeleteConfirm] = useState(false)
   const [debugOpen, setDebugOpen] = useState(false)
   const [auditOpen, setAuditOpen] = useState(false)
@@ -418,7 +439,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
 
   // ── data loading ─────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (isOpen && !cs.state && !cs.loading) {
+    if (!isStructure && !snapshot && isOpen && !cs.state && !cs.loading) {
       setCs(p => ({ ...p, loading: true }))
       Promise.all([getStrategyState(s.id), getStrategyEvents(s.id)])
         .then(([state, { total, events }]) => {
@@ -428,6 +449,22 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
         .catch(() => setCs(p => ({ ...p, loading: false })))
     }
   }, [isOpen])
+
+  useEffect(() => {
+    if (!isStructure || snapshot || !isOpen) return
+    const controller = new AbortController()
+    const refresh = () => {
+      void getStrategyState(s.id, controller.signal).then(state => {
+        if (!controller.signal.aborted) setCs(p => ({ ...p, state }))
+      }).catch(() => {})
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 10_000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [isStructure, isOpen, s.id, snapshot])
 
   const strategyOrders = useMemo(() => {
     const id8 = s.id.slice(0, 8)
@@ -454,6 +491,8 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
     ) ?? null
   }, [positions, s.symbol, s.direction, s.hedge_mode])
 
+  const canCloseStructure = !snapshot && s.status === 'active' && (structure.fill_qty ?? 0) > 0 && !!stratPosition && !closing && !structureClosePending
+
   // Dim row-2 metrics only when stopped AND there is no open position.
   // If a position is still open while stopped, row 2 stays fully coloured;
   // only row 1 (coin name / direction badge) is greyed out.
@@ -467,7 +506,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
     const mark = livePrice ?? parseFloat(stratPosition.markPrice)
     return livePrice != null
       ? (stratPosition.side === 'Buy' ? (mark - entry) : (entry - mark)) * size
-      : parseFloat(stratPosition.unrealisedPnl)
+      : (Number.isFinite(parseFloat(stratPosition.unrealisedPnl)) ? parseFloat(stratPosition.unrealisedPnl) : null)
   }, [stratPosition, tickerPrices])
 
   const pnlPct = useMemo(() => {
@@ -478,7 +517,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
   }, [pnlUsdt, stratPosition])
 
   useEffect(() => {
-    if (!isOpen || cs.acting) return
+    if (isStructure || snapshot || !isOpen || cs.acting) return
     Promise.all([getStrategyState(s.id), getStrategyEvents(s.id)])
       .then(([state, { total, events }]) => setCs(p => ({ ...p, state, events, eventTotal: total })))
       .catch(() => {})
@@ -526,11 +565,11 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
 
   const hadPositionRef = useRef(false)
   useEffect(() => {
-    if (!positions) return
+    if (snapshot || !positions) return
     const expectedSide = s.direction === 'long' ? 'Buy' : 'Sell'
     const hasPos = positions.some(p => p.symbol === s.symbol && p.side === expectedSide && parseFloat(p.size) > 0)
     if (hadPositionRef.current && !hasPos) {
-      Promise.all([getStrategyState(s.id), getStrategyEvents(s.id)])
+      if (!isStructure) void Promise.all([getStrategyState(s.id), getStrategyEvents(s.id)])
         .then(([state, { total, events }]) => setCs(p => ({ ...p, state, events, eventTotal: total })))
         .catch(() => {})
       onChanged()
@@ -556,7 +595,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
   }, [])
 
   const wsSince = cs.events[0]?.created_at ?? null
-  useStrategyEventsWs(s.id, !!isOpen, wsSince, onWsEvents)
+  useStrategyEventsWs(s.id, !snapshot && !isStructure && !!isOpen, wsSince, onWsEvents)
 
   // ── actions ──────────────────────────────────────────────────────────────────
   async function handleStatus(status: StratStatus) {
@@ -598,8 +637,34 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
   }
 
   function handleCloseClick() {
+    if (isStructure) {
+      if (!canCloseStructure) return
+      if (!stratPosition) return
+      setStructureCloseError(null)
+      setCloseConfirm(makeCloseConfirm(stratPosition, s.account_id, tickerPrices?.get(s.symbol)))
+      setConfirmStructureClose(true)
+      return
+    }
     if (!stratPosition) return
     setCloseConfirm(makeCloseConfirm(stratPosition, s.account_id))
+  }
+
+  async function handleConfirmStructureClose() {
+    if (!canCloseStructure) return
+    setClosing(true)
+    setStructureCloseError(null)
+    try {
+      await requestStructureClose(s.id)
+    } catch (error) {
+      setStructureCloseError(error instanceof Error ? error.message : 'Не удалось отправить запрос на закрытие.')
+      return
+    } finally {
+      setClosing(false)
+    }
+    setStructureCloseAccepted(true)
+    setConfirmStructureClose(false)
+    setCloseConfirm(null)
+    onChanged()
   }
 
   async function handleConfirmClose() {
@@ -664,6 +729,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
   }
 
   function handleHeaderClick(e: React.MouseEvent) {
+    if (isStructure && (bulkMode || e.shiftKey || e.ctrlKey || e.metaKey)) return
     if (e.shiftKey || e.ctrlKey || e.metaKey) e.preventDefault()
     onSelect?.(s, e)
     if (onOpenDetail && !bulkMode) onOpenDetail(s)
@@ -718,6 +784,14 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
     }
   }
 
+  useEffect(() => {
+    if (!isStructure || snapshot || !isOpen || !logOpen || logLoading || cs.events.length > 200) return
+    const timer = window.setTimeout(() => { void loadLog(true).catch(() => {}) }, 10_000)
+    return () => window.clearTimeout(timer)
+    // loadLog reads the current filter and date in this render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isStructure, snapshot, isOpen, logOpen, logLoading, cs.events.length, logFilter, logDate, s.id])
+
   async function copyLogRow(ev: StrategyEvent, idx: number) {
     const d = new Date(ev.created_at)
     const dateStr = d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })
@@ -733,7 +807,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
 
   // ── card border/bg ────────────────────────────────────────────────────────────
   const isActive = s.status === 'active'
-  const isBulkSelected = !!bulkMode && !!selected
+  const isBulkSelected = !isStructure && !!bulkMode && !!selected
   const cardStyle: React.CSSProperties = {
     background: isBulkSelected
       ? 'rgba(59,130,246,.10)'
@@ -765,10 +839,8 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
         onClick={handleHeaderClick}
       >
         {/* row 1: sym · side tag · account · gear · status */}
-        <div className="flex items-center gap-2 min-w-0">
-          {/* left: symbol + badges */}
-          <div className="min-w-0 flex-1 flex items-center gap-2 overflow-hidden">
-            {bulkMode && (
+        <StrategyHeading symbol={s.symbol} avatar={avatar} selected={selected} identity={<div className="min-w-0 flex-1 flex items-center gap-2 overflow-hidden">
+            {bulkMode && !isStructure && (
               <span
                 onClick={e => { e.stopPropagation(); onSelect?.(s) }}
                 className={`shrink-0 w-4 h-4 rounded border-2 flex items-center justify-center transition-all ${
@@ -784,7 +856,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                 )}
               </span>
             )}
-            <CoinIcon symbol={s.symbol} className="w-5 h-5 shrink-0" />
+            
             <span className={`font-display font-bold text-[15px] tracking-[-0.2px] leading-none truncate ${s.status === 'stopped' || s.status === 'paused' ? 'text-slate-500' : 'text-[#f2f5fb]'}`}>{s.symbol}</span>
             {s.status === 'stopped' || s.status === 'paused' ? (
               <span
@@ -809,10 +881,10 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
             {/* Возобновление paused-ноги: handleStatus('active') → POST /strategies/{id}/status →
                 engine.Notify → addStrategy → loadOrStart стартует свежий цикл (позиция плоская).
                 Отдельный resume-endpoint не нужен — это тот же путь, что кнопка «Активировать». */}
-            {s.status === 'paused' && !bulkMode && (
+            {s.status === 'paused' && !bulkMode && !isStructure && (
               <button
                 onClick={e => { e.stopPropagation(); handleStatus('active') }}
-                disabled={cs.acting}
+                disabled={!!snapshot || cs.acting}
                 title="Возобновить монету (пауза после ручного закрытия)"
                 className="shrink-0 inline-flex items-center gap-1 px-2 py-[3px] rounded-[4px] text-[10px] font-bold uppercase tracking-[.4px] leading-none disabled:opacity-50"
                 style={{ background: 'rgba(65,210,139,.18)', color: '#5be0a0' }}
@@ -848,10 +920,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                 </span>
               )
             })()}
-          </div>
-
-          {/* right: status · gear */}
-          {s.bot_id
+          </div>} badge={snapshot || isStructure ? <span className="text-xs font-semibold text-blue-300">{s.bot_name}</span> : s.bot_id
             ? <BotBadge botName={s.bot_name ?? 'Bot'} botId={s.bot_id ?? ''} symbol={s.symbol} strategyId={s.id} onDetached={onChanged} onInteract={() => { if (!bulkMode) onSelect?.(s) }} isHedge={!!isHedgeItself} />
             : (
               <div className="flex flex-col items-end gap-0.5">
@@ -863,8 +932,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                 )}
               </div>
             )
-          }
-          <button
+          } profit={<span style={{color:pnlUsdt == null || pnlUsdt === 0 ? "#94a3b8" : pnlUsdt > 0 ? "#5be0a0" : "#ff929e"}}>{pnlUsdt == null ? "—" : (pnlUsdt >= 0 ? "+" : "") + pnlUsdt.toFixed(2) + "$"}</span>} menu={<> <button
             ref={menuBtnRef}
             type="button"
             onClick={handleMenuToggle}
@@ -889,8 +957,9 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
               {([
                 {
                   label: 'Настройки',
+                  structureAllowed: !snapshot,
                   icon: <IcGear s={13} w={1.6} />,
-                  action: () => { onSelect?.(s); onEdit(s, cs.state?.levels.filter(l => l.status === 'filled').length ?? 0); setMenuOpen(false) },
+                  action: () => { editSettings(); setMenuOpen(false) },
                   active: false,
                 },
                 {
@@ -907,6 +976,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                 },
                 {
                   label: isOpen ? 'Свернуть' : 'Развернуть',
+                  structureAllowed: true,
                   icon: (
                     <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7}
                       strokeLinecap="round" strokeLinejoin="round"
@@ -917,10 +987,11 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                   action: () => { onToggleOpen?.(); setMenuOpen(false) },
                   active: false,
                 },
-              ] as Array<{ label: string; icon: React.ReactNode; action: () => void; active: boolean }>).map(item => (
+              ]).filter(item => !isStructure || item.structureAllowed).map(item => (
                 <button
                   key={item.label}
                   type="button"
+                  disabled={!!snapshot && (item.label === 'Настройки' || item.label === 'Отладка' || item.label === 'Информация')}
                   onClick={item.action}
                   className={`flex items-center gap-2.5 px-[9px] py-[8px] text-[12px] font-semibold rounded-[6px] cursor-pointer w-full text-left transition-colors hover:bg-white/[.06] ${item.active ? 'text-white bg-white/[.06]' : 'text-[#cfd5e1]'}`}
                 >
@@ -931,8 +1002,8 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
               <div className="h-px bg-white/[.08] my-0.5" />
               <button
                 type="button"
-                disabled={cs.acting || !stratPosition}
-                onClick={() => { setMenuOpen(false); if (bulkMode && selected && onBulkClose) { onBulkClose() } else { handleCloseClick() } }}
+                disabled={isStructure ? !canCloseStructure : !!snapshot || cs.acting || !stratPosition}
+                onClick={() => { setMenuOpen(false); if (!isStructure && bulkMode && selected && onBulkClose) { onBulkClose() } else { handleCloseClick() } }}
                 className="flex items-center gap-2.5 px-[9px] py-[8px] text-[12px] font-semibold rounded-[6px] w-full text-left transition-colors hover:bg-amber-400/[.08] text-amber-300 disabled:opacity-30 disabled:cursor-not-allowed"
               >
                 <span className="text-amber-500">
@@ -942,31 +1013,32 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                 </span>
                 Закрыть позицию
               </button>
-              <button
-                type="button"
-                disabled={cs.acting}
-                onClick={() => { setMenuOpen(false); if (bulkMode && selected && onBulkDelete) { onBulkDelete() } else { handleDelete() } }}
-                className="flex items-center gap-2.5 px-[9px] py-[8px] text-[12px] font-semibold rounded-[6px] w-full text-left transition-colors hover:bg-rose-400/[.08] text-rose-300 disabled:opacity-30 disabled:cursor-not-allowed"
-              >
-                <span className="text-rose-500"><IcTrash s={13} w={1.6} /></span>
-                Удалить
-              </button>
+              {!isStructure && (
+                <button
+                  type="button"
+                  disabled={!!snapshot || cs.acting}
+                  onClick={() => { setMenuOpen(false); if (bulkMode && selected && onBulkDelete) { onBulkDelete() } else { handleDelete() } }}
+                  className="flex items-center gap-2.5 px-[9px] py-[8px] text-[12px] font-semibold rounded-[6px] w-full text-left transition-colors hover:bg-rose-400/[.08] text-rose-300 disabled:opacity-30 disabled:cursor-not-allowed"
+                >
+                  <span className="text-rose-500"><IcTrash s={13} w={1.6} /></span>
+                  Удалить
+                </button>
+              )}
             </div>,
             document.body
           )}
-        </div>
-
+        </>} />
         {/* row 2: metrics · chev */}
         <div className="flex items-center overflow-hidden">
           <div className="flex-1 flex items-center gap-2 overflow-hidden">
             <div className="relative group/ctip flex items-baseline gap-1.5 shrink-0">
               <span className={`text-[11px] uppercase tracking-[.8px] font-semibold ${stoppedNoPos ? 'text-slate-600' : 'text-slate-400'}`}>
-                {s.strategy_type === 'matrix' ? 'Matrix' : s.strategy_type === 'als' ? 'ALS' : 'Grid'}
+                {isStructure ? 'Слом структуры' : snapshot ? 'Позиция' : s.strategy_type === 'matrix' ? 'Matrix' : s.strategy_type === 'als' ? 'ALS' : 'Grid'}
               </span>
               <span className={`text-[13px] font-semibold ${stoppedNoPos ? 'text-slate-600' : s.active_levels > 0 ? 'text-slate-200' : 'text-slate-500'}`}>
-                {s.active_levels}/{s.grid_levels}
+                {!snapshot && !isStructure && <>{s.active_levels}/{s.grid_levels}</>}
               </span>
-              <CardTip text={s.strategy_type === 'matrix' ? 'Заполненных слотов матрицы / всего слотов в цикле' : s.strategy_type === 'als' ? 'Сработавших порогов ALS / всего порогов' : 'Исполненных уровней сетки / всего уровней в текущем цикле'} />
+              <CardTip text={isStructure ? 'Рыночный вход по сигналу слома структуры' : s.strategy_type === 'matrix' ? 'Заполненных слотов матрицы / всего слотов в цикле' : s.strategy_type === 'als' ? 'Сработавших порогов ALS / всего порогов' : 'Исполненных уровней сетки / всего уровней в текущем цикле'} />
             </div>
             <div className="w-px h-2.5 bg-white/[.08] shrink-0" />
             <div className="relative group/ctip flex items-baseline gap-1.5 shrink-0">
@@ -992,7 +1064,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
               }`}>
                 {pnlUsdt === null
                   ? '—'
-                  : `${pnlUsdt >= 0 ? '+' : ''}${pnlUsdt.toFixed(2)}$ (${pnlPct !== null ? (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(1) + '%' : '—'})`
+                  : pnlPct !== null ? (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(1) + '%' : '—'
                 }
               </span>
               <CardTip text="Нереализованный P&L по открытой позиции относительно вложенного капитала" />
@@ -1000,6 +1072,10 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
           </div>
         </div>
       </div>
+
+      {isStructure && structureClosePending && (
+        <div role="status" className="px-3 pb-2 text-[11px] text-amber-300">Запрошено закрытие</div>
+      )}
 
       {/* ── expanded body ── */}
       <div
@@ -1105,14 +1181,15 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                           >
                             <IcSpark s={13} w={1.8} />
                           </button>
-                          {/* delete — outside the card */}
-                          <button
-                            type="button"
-                            onClick={handleDeleteSignal}
-                            className="shrink-0 w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-slate-500 hover:text-rose-300 hover:bg-rose-400/[.10] transition-colors"
-                          >
-                            <IcTrash s={14} w={1.8} />
-                          </button>
+                          {!isStructure && (
+                            <button
+                              type="button"
+                              onClick={handleDeleteSignal}
+                              className="shrink-0 w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-slate-500 hover:text-rose-300 hover:bg-rose-400/[.10] transition-colors"
+                            >
+                              <IcTrash s={14} w={1.8} />
+                            </button>
+                          )}
                         </div>
                       )
                     })}
@@ -1121,85 +1198,100 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
 
                 {/* two-col: levels + TP/SL */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  {/* levels */}
-                  <div className="bg-black/[.18] border border-white/[.05] rounded-[10px] p-3">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-[10px] text-slate-400 uppercase tracking-[1.3px] font-semibold">
-                        {s.strategy_type === 'matrix' ? 'Слоты матрицы' : 'Уровни'} · {cs.state?.levels.filter(l => l.status === 'filled' || l.status === 'sl_closed').length ?? 0}/{s.grid_levels}
-                      </span>
-                      <span className="text-[10px] text-[#5b6479] font-mono font-medium">{s.strategy_type === 'matrix' ? `${s.grid_levels} слотов` : `L1–L${s.grid_levels}`}</span>
+                  {isStructure ? (
+                    <div className="bg-black/[.18] border border-white/[.05] rounded-[10px] p-3">
+                      <div className="mb-2 text-[10px] text-slate-400 uppercase tracking-[1.3px] font-semibold">Рыночный вход</div>
+                      <dl className="grid gap-1.5 text-[11px]">
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-400">Цена исполнения</dt>
+                          <dd className="font-mono text-slate-200">{formatStructureNumber(structure.fill_price)}</dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-400">Количество</dt>
+                          <dd className="font-mono text-slate-200">{formatStructureNumber(structure.fill_qty)}</dd>
+                        </div>
+                      </dl>
                     </div>
-                    {s.status === 'active' && cs.state?.trading_halt_reason && (
-                      <div className="mb-1.5 px-2 py-[5px] rounded-[5px] bg-red-500/10 border border-red-500/25 text-red-400/90 text-[10px] text-center font-semibold tracking-[.3px]">
-                        {cs.state.trading_halt_reason === 'circuit_breaker'
-                          ? '⚠️ TP отменялся биржей — выставление приостановлено'
-                          : `⏸ Торги закрыты (${cs.state.trading_halt_reason}) — TP/SL не выставляются`}
+                  ) : (
+                    <div className="bg-black/[.18] border border-white/[.05] rounded-[10px] p-3">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-[10px] text-slate-400 uppercase tracking-[1.3px] font-semibold">
+                          {s.strategy_type === 'matrix' ? 'Слоты матрицы' : 'Уровни'} · {cs.state?.levels.filter(l => l.status === 'filled' || l.status === 'sl_closed').length ?? 0}/{s.grid_levels}
+                        </span>
+                        <span className="text-[10px] text-[#5b6479] font-mono font-medium">{s.strategy_type === 'matrix' ? `${s.grid_levels} слотов` : `L1–L${s.grid_levels}`}</span>
                       </div>
-                    )}
-                    {s.status === 'active' && s.signal_filter && !!(s.signal_configs?.length) &&
-                     !['buy', 'sell'].includes((liveSignal?.signal_state ?? cs.state?.signal_state) ?? '') && (
-                      <div className="mb-1.5 px-2 py-[5px] rounded-[5px] bg-amber-500/10 border border-amber-500/15 text-amber-300/80 text-[10px] text-center font-semibold tracking-[.3px]">
-                        Ожидание сигнала
-                      </div>
-                    )}
-                    <div
-                      ref={levelsScrollRef}
-                      className="max-h-[180px] overflow-y-auto flex flex-col gap-px"
-                      style={{ scrollbarWidth: 'thin', scrollbarColor: 'rgba(255,255,255,.14) transparent' }}
-                    >
-                      {cs.state && cs.state.levels.length > 0 ? (
-                        (s.strategy_type === 'matrix'
-                          ? [...cs.state.levels].sort((a, b) => (b.target_price ?? 0) - (a.target_price ?? 0))
-                          : cs.state.levels
-                        ).map(l => {
-                          const levelStep = s.strategy_type === 'grid' ? s.steps?.[l.level_idx - 1] : undefined
-                          const sigState = liveSignal?.signal_state ?? cs.state?.signal_state
-                          const tag = s.status === 'active' && s.signal_filter && !!(s.signal_configs?.length) &&
-                            !['buy', 'sell'].includes(sigState ?? '') &&
-                            l.status === 'pending' && levelStep?.use_signal
-                            ? { label: 'сигнал', cls: 'bg-amber-500/20 text-amber-300' }
-                            : lvlTag(l.status)
-                          const isFilled = l.status === 'filled' || l.status === 'sl_closed'
-                          // find matching active order for filled levels to show real executed volume
-                          const order = isFilled ? strategyOrders.find(o => o.orderId === l.exchange_order_id) : null
-                          const realQty = order ? parseFloat(order.cumExecQty) : 0
-                          const usdtVal = isFilled
-                            ? (realQty > 0 && l.filled_price > 0
-                                ? Math.round(realQty * l.filled_price)
-                                : Math.round(l.size_usdt))
-                            : Math.round(l.size_usdt)
-                          const priceVal = isFilled && l.filled_price > 0 ? l.filled_price : l.target_price
-                          const isMatrix = s.strategy_type === 'matrix'
-                          return (
-                            <div key={l.level_idx} data-lvl-status={l.status}
-                              className="grid gap-2 items-center px-1 py-[5px] rounded-[5px] font-mono text-[11px]"
-                              style={{ gridTemplateColumns: 'auto 1fr auto' }}
-                            >
-                              {isMatrix && l.slot != null
-                                ? <span className={`text-[9px] px-[4px] py-[1px] rounded-[3px] font-bold ${
-                                    l.slot === 0 ? 'bg-yellow-500/25 text-yellow-300' :
-                                    l.slot < 0   ? 'bg-blue-500/20 text-blue-300' :
-                                    s.direction === 'long' ? 'bg-emerald-500/25 text-emerald-300' :
-                                                             'bg-red-500/25 text-red-300'
-                                  }`}>L({l.slot})</span>
-                                : <span className="text-[10px] text-[#5b6479] w-[18px]">L{l.level_idx}</span>
-                              }
-                              <span>
-                                <span className="text-[#e6ebf5] font-bold">{usdtVal}$</span>
-                                {priceVal > 0 && <span className="text-[#5b6479] font-normal"> ({priceVal.toFixed(2)})</span>}
-                                {isMatrix && l.sl_price && l.sl_price > 0 && (
-                                  <span className="text-rose-400/70 font-normal"> sl:{l.sl_price.toFixed(2)}</span>
-                                )}
-                              </span>
-                              <span className={`text-[9px] px-[5px] py-[2px] rounded-[3px] font-bold uppercase tracking-[.3px] ${tag.cls}`}>{tag.label}</span>
-                            </div>
-                          )
-                        })
-                      ) : (
-                        <div className="py-4 text-center text-[11px] text-slate-500">Нет активного цикла</div>
+                      {s.status === 'active' && cs.state?.trading_halt_reason && (
+                        <div className="mb-1.5 px-2 py-[5px] rounded-[5px] bg-red-500/10 border border-red-500/25 text-red-400/90 text-[10px] text-center font-semibold tracking-[.3px]">
+                          {cs.state.trading_halt_reason === 'circuit_breaker'
+                            ? '⚠️ TP отменялся биржей — выставление приостановлено'
+                            : `⏸ Торги закрыты (${cs.state.trading_halt_reason}) — TP/SL не выставляются`}
+                        </div>
                       )}
+                      {s.status === 'active' && s.signal_filter && !!(s.signal_configs?.length) &&
+                       !['buy', 'sell'].includes((liveSignal?.signal_state ?? cs.state?.signal_state) ?? '') && (
+                        <div className="mb-1.5 px-2 py-[5px] rounded-[5px] bg-amber-500/10 border border-amber-500/15 text-amber-300/80 text-[10px] text-center font-semibold tracking-[.3px]">
+                          Ожидание сигнала
+                        </div>
+                      )}
+                      <div
+                        ref={levelsScrollRef}
+                        className="max-h-[180px] overflow-y-auto flex flex-col gap-px"
+                        style={{ scrollbarWidth: 'thin', scrollbarColor: 'rgba(255,255,255,.14) transparent' }}
+                      >
+                        {cs.state && cs.state.levels.length > 0 ? (
+                          (s.strategy_type === 'matrix'
+                            ? [...cs.state.levels].sort((a, b) => (b.target_price ?? 0) - (a.target_price ?? 0))
+                            : cs.state.levels
+                          ).map(l => {
+                            const levelStep = s.strategy_type === 'grid' ? s.steps?.[l.level_idx - 1] : undefined
+                            const sigState = liveSignal?.signal_state ?? cs.state?.signal_state
+                            const tag = s.status === 'active' && s.signal_filter && !!(s.signal_configs?.length) &&
+                              !['buy', 'sell'].includes(sigState ?? '') &&
+                              l.status === 'pending' && levelStep?.use_signal
+                              ? { label: 'сигнал', cls: 'bg-amber-500/20 text-amber-300' }
+                              : lvlTag(l.status)
+                            const isFilled = l.status === 'filled' || l.status === 'sl_closed'
+                            // find matching active order for filled levels to show real executed volume
+                            const order = isFilled ? strategyOrders.find(o => o.orderId === l.exchange_order_id) : null
+                            const realQty = order ? parseFloat(order.cumExecQty) : 0
+                            const usdtVal = isFilled
+                              ? (realQty > 0 && l.filled_price > 0
+                                  ? Math.round(realQty * l.filled_price)
+                                  : Math.round(l.size_usdt))
+                              : Math.round(l.size_usdt)
+                            const priceVal = isFilled && l.filled_price > 0 ? l.filled_price : l.target_price
+                            const isMatrix = s.strategy_type === 'matrix'
+                            return (
+                              <div key={l.level_idx} data-lvl-status={l.status}
+                                className="grid gap-2 items-center px-1 py-[5px] rounded-[5px] font-mono text-[11px]"
+                                style={{ gridTemplateColumns: 'auto 1fr auto' }}
+                              >
+                                {isMatrix && l.slot != null
+                                  ? <span className={`text-[9px] px-[4px] py-[1px] rounded-[3px] font-bold ${
+                                      l.slot === 0 ? 'bg-yellow-500/25 text-yellow-300' :
+                                      l.slot < 0   ? 'bg-blue-500/20 text-blue-300' :
+                                      s.direction === 'long' ? 'bg-emerald-500/25 text-emerald-300' :
+                                                               'bg-red-500/25 text-red-300'
+                                    }`}>L({l.slot})</span>
+                                  : <span className="text-[10px] text-[#5b6479] w-[18px]">L{l.level_idx}</span>
+                                }
+                                <span>
+                                  <span className="text-[#e6ebf5] font-bold">{usdtVal}$</span>
+                                  {priceVal > 0 && <span className="text-[#5b6479] font-normal"> ({priceVal.toFixed(2)})</span>}
+                                  {isMatrix && l.sl_price && l.sl_price > 0 && (
+                                    <span className="text-rose-400/70 font-normal"> sl:{l.sl_price.toFixed(2)}</span>
+                                  )}
+                                </span>
+                                <span className={`text-[9px] px-[5px] py-[2px] rounded-[3px] font-bold uppercase tracking-[.3px] ${tag.cls}`}>{tag.label}</span>
+                              </div>
+                            )
+                          })
+                        ) : (
+                          <div className="py-4 text-center text-[11px] text-slate-500">Нет активного цикла</div>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   {/* TP + SL */}
                   <div className="flex flex-col gap-2">
@@ -1211,12 +1303,12 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                         <span className="text-[9px] text-slate-500 uppercase tracking-[.6px] font-semibold">auto</span>
                       </div>
                       <div className="font-display text-[18px] font-bold tracking-[-0.4px] text-emerald-300">
-                        +{s.tp_pct}%
+                        {isStructure ? formatStructureNumber(structure.take_profit_price) : `+${s.tp_pct}%`}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {tpPrice() ? tpPrice()!.toFixed(2) + ' от avg' : 'от avg entry'}
+                        {isStructure ? 'Управляется сигналом' : tpPrice() ? tpPrice()!.toFixed(2) + ' от avg' : 'от avg entry'}
                       </div>
-                      <CardTip text="Цена закрытия позиции в прибыль. Рассчитывается от средней цены входа по всем взятым уровням." />
+                      <CardTip text={isStructure ? 'Цель на 1R от фактической цены входа.' : 'Цена закрытия позиции в прибыль. Рассчитывается от средней цены входа по всем взятым уровням.'} />
                     </div>
                     {s.strategy_type === 'matrix' ? (
                       <div className="relative group/ctip bg-black/[.18] border border-white/[.06] rounded-[10px] p-2.5 flex flex-col gap-1.5">
@@ -1240,15 +1332,15 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                           <span className="flex items-center gap-1.5 text-[12px] font-semibold text-rose-300">
                             <IcBolt s={13} c="#fca5a5" />Stop Loss
                           </span>
-                          <span className="text-[9px] text-slate-500 uppercase tracking-[.6px] font-semibold">{s.sl_type === 'conditional' ? 'cond.' : 'prog.'}</span>
+                          <span className="text-[9px] text-slate-500 uppercase tracking-[.6px] font-semibold">{isStructure ? 'биржевой' : s.sl_type === 'conditional' ? 'cond.' : 'prog.'}</span>
                         </div>
                         <div className="font-display text-[18px] font-bold tracking-[-0.4px] text-rose-300">
-                          {s.sl_pct !== null ? `${s.sl_pct < 0 ? s.sl_pct : `-${s.sl_pct}`}%` : '—'}
+                          {isStructure ? formatStructureNumber(structure.stop_price) : s.sl_pct !== null ? `${s.sl_pct < 0 ? s.sl_pct : `-${s.sl_pct}`}%` : '—'}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          {slPrice() ? slPrice()!.toFixed(2) + ' от start' : 'от start price'}
+                          {isStructure ? 'Управляется сигналом' : slPrice() ? slPrice()!.toFixed(2) + ' от start' : 'от start price'}
                         </div>
-                        <CardTip text={`Принудительное закрытие при убытке. Тип: ${s.sl_type === 'conditional' ? 'биржевой (срабатывает даже если сервер недоступен)' : 'программный (контролируется сервисом через WS)'}.`} />
+                        <CardTip text={isStructure ? 'Биржевой стоп за подтверждённым максимумом.' : `Принудительное закрытие при убытке. Тип: ${s.sl_type === 'conditional' ? 'биржевой (срабатывает даже если сервер недоступен)' : 'программный (контролируется сервисом через WS)'}.`} />
                       </div>
                     )}
                   </div>
@@ -1341,7 +1433,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
                         {cs.events.length < cs.eventTotal && (
                           <button
                             type="button"
-                            onClick={() => loadLog(false)}
+                            onClick={() => { void loadLog(false).catch(() => {}) }}
                             disabled={logLoading}
                             className="py-2 text-[11px] font-semibold text-[#5b8cff] hover:text-[#7ba4ff] transition-colors border-t border-white/[.04]"
                           >
@@ -1356,17 +1448,29 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
               </>
             )}
 
-            {/* bottom action buttons */}
-            <div className="flex gap-2 pt-0.5">
+            {isStructure && isOpen && !snapshot && (
               <button
                 type="button"
-                onClick={e => { e.stopPropagation(); onSelect?.(s); onEdit(s, cs.state?.levels.filter(l => l.status === 'filled').length ?? 0) }}
-                className="relative group/ctip flex-1 py-1.5 text-[11px] font-semibold rounded-[8px] bg-white/[.04] border border-white/[.08] text-slate-300 hover:bg-white/[.08] hover:text-white transition-colors"
+                disabled={!canCloseStructure}
+                onClick={handleCloseClick}
+                className="w-full rounded-[8px] border border-amber-400/20 bg-amber-400/[.06] py-1.5 text-[11px] font-semibold text-amber-300 transition-colors hover:bg-amber-400/[.12] disabled:opacity-40"
               >
-                Настроить
-                <CardTip text="Открыть настройки стратегии — изменить сетку, TP/SL, плечо и параметры входа" />
+                Закрыть позицию
               </button>
-            </div>
+            )}
+            {(!isStructure || !snapshot) && (
+              <div className="flex gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={!!snapshot}
+                  onClick={e => { e.stopPropagation(); editSettings() }}
+                  className="relative group/ctip flex-1 py-1.5 text-[11px] font-semibold rounded-[8px] bg-white/[.04] border border-white/[.08] text-slate-300 hover:bg-white/[.08] hover:text-white transition-colors"
+                >
+                  Настроить
+                  <CardTip text={isStructure ? 'Открыть настройки бота, включая сигналы активации' : 'Открыть настройки стратегии — изменить сетку, TP/SL, плечо и параметры входа'} />
+                </button>
+              </div>
+            )}
 
           </div>
         </div>
@@ -1375,9 +1479,11 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
       {closeConfirm && (
         <ClosePositionModal
           confirm={closeConfirm}
-          onConfirm={handleConfirmClose}
-          onCancel={() => setCloseConfirm(null)}
+          onConfirm={confirmStructureClose ? handleConfirmStructureClose : handleConfirmClose}
+          onCancel={() => { setCloseConfirm(null); setConfirmStructureClose(false) }}
           closing={closing}
+          error={confirmStructureClose ? (structureCloseError ?? undefined) : undefined}
+          closingLabel={confirmStructureClose ? 'Отправляем…' : undefined}
         />
       )}
 
@@ -1400,7 +1506,7 @@ export function StrategyCard({ strategy: s, accounts, orders, positions, tickerP
               </button>
               <button
                 onClick={handleDelete}
-                disabled={cs.acting}
+                disabled={!!snapshot || cs.acting}
                 className="flex-1 px-3 py-2 text-xs bg-rose-700 text-white rounded-lg hover:bg-rose-600 disabled:opacity-50 transition-colors font-medium"
               >
                 {cs.acting ? 'Удаление...' : 'Удалить'}

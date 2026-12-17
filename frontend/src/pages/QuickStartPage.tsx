@@ -17,6 +17,7 @@ import {
   Target,
 } from 'lucide-react'
 import { listAccounts, getAccountPositions, getAccountBalance } from '../api/accounts'
+import { getPaperDashboard } from '../api/paperPortfolio'
 import { listBotPresets } from '../api/botPresets'
 import { useSelectedAccount } from '../contexts/AccountContext'
 import type { BalanceResult } from '../api/accounts'
@@ -127,10 +128,10 @@ export function PosCard({ pos }: { pos: Position }) {
       </div>
       <div className="text-right shrink-0">
         <div className={`text-[13px] font-semibold ${positive ? 'text-emerald-400' : 'text-rose-400'}`}>
-          {positive ? '+' : ''}${pnl.toFixed(2)}
+          {Number.isFinite(pnl) ? ((positive ? '+' : '') + '$' + pnl.toFixed(2)) : '—'}
         </div>
         <div className={`text-[11px] font-medium ${positive ? 'text-emerald-500/70' : 'text-rose-500/70'}`}>
-          {positive ? '+' : ''}{pnlPct.toFixed(2)}%
+          {Number.isFinite(pnl) ? ((positive ? '+' : '') + pnlPct.toFixed(2) + '%') : '—'}
         </div>
       </div>
     </div>
@@ -217,7 +218,7 @@ function PresetResultCard({ preset, equity, depositPct, onDeploy }: {
 
 export function QuickStartPage() {
   const navigate = useNavigate()
-  const { selectedAccountId } = useSelectedAccount()
+  const { selectedAccountId, selectedPaperId } = useSelectedAccount()
 
   // Step 1
   const [step, setStep]       = useState<StepState>({ apiKey: 'loading', recommendations: 'pending' })
@@ -239,29 +240,54 @@ export function QuickStartPage() {
 
   // Load API key + accounts (account-independent — this is "do you have any accounts").
   useEffect(() => {
+    if (selectedPaperId) return
     listAccounts()
       .then(accs => {
         setAccounts(accs)
         setStep(s => ({ ...s, apiKey: accs.length === 0 ? 'warn' : 'ok' }))
       })
       .catch(() => setStep({ apiKey: 'error', recommendations: 'pending' }))
-  }, [])
+  }, [selectedPaperId])
+
+  useEffect(() => {
+    if (!selectedPaperId) return
+    let active = true
+    setStep(current => ({ ...current, apiKey: 'loading' }))
+    setBalStatus('loading')
+    setPosStatus('loading')
+    setBalError(null)
+    setPosError(null)
+    getPaperDashboard(selectedPaperId, '30d').then(result => {
+      if (!active) return
+      setBalance({ ok: true, equity: result.equity })
+      setPositions(result.positions)
+      setBalStatus('ok')
+      setPosStatus('ok')
+      setStep(current => ({ ...current, apiKey: 'ok' }))
+    }).catch(() => {
+      if (!active) return
+      setStep(current => ({ ...current, apiKey: 'error' }))
+    })
+    return () => { active = false }
+  }, [selectedPaperId])
 
   // Load balance + positions for the sidebar-selected account — re-runs whenever the user
   // switches accounts. Falls back to the first active account (mirroring Layout.tsx's own
   // default-selection logic) for the brief window before AccountContext catches up, or if
   // the persisted selectedAccountId doesn't match any of this user's current accounts.
   useEffect(() => {
-    if (accounts.length === 0) return
+    if (selectedPaperId || accounts.length === 0) return
     const targetId = accounts.find(a => a.id === selectedAccountId)
       ? selectedAccountId
       : (accounts.find(a => a.is_active) ?? accounts[0]).id
+    let active = true
     setBalStatus('loading')
     setPosStatus('loading')
     Promise.allSettled([
       getAccountBalance(targetId),
       getAccountPositions(targetId),
     ]).then(([balRes, posRes]) => {
+      if (!active) return
       if (balRes.status === 'fulfilled') {
         setBalance(balRes.value)
         setBalStatus(balRes.value.ok ? 'ok' : 'error')
@@ -283,7 +309,8 @@ export function QuickStartPage() {
         setPosError('Ошибка получения позиций')
       }
     })
-  }, [accounts, selectedAccountId])
+    return () => { active = false }
+  }, [accounts, selectedAccountId, selectedPaperId])
 
   // Load presets when all 3 filtering answers are filled
   useEffect(() => {
@@ -311,7 +338,7 @@ export function QuickStartPage() {
     setAnswers(prev => ({ ...prev, [key]: value }))
   }
 
-  const totalPnl     = positions.reduce((s, p) => s + parseFloat(p.unrealisedPnl), 0)
+  const totalPnl     = positions.reduce((s, p) => s + (parseFloat(p.unrealisedPnl) || 0), 0)
   const longCount    = positions.filter(p => p.side === 'Buy').length
   const shortCount   = positions.filter(p => p.side === 'Sell').length
   const drawdownPos  = positions.filter(p => parseFloat(p.unrealisedPnl) < 0)
@@ -337,7 +364,7 @@ export function QuickStartPage() {
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Быстрый старт</h1>
           <p className="mt-1.5 text-[13px] text-slate-400">
-            Подключите API ключ и получите персональные рекомендации
+            {selectedPaperId ? 'Получите персональные рекомендации для выбранного аккаунта' : 'Подключите API ключ и получите персональные рекомендации'}
           </p>
         </div>
 
@@ -345,7 +372,7 @@ export function QuickStartPage() {
 
           {/* Sidebar */}
           <div className="flex w-48 shrink-0 flex-col gap-4 pt-1">
-            <StepIndicator index={1} status={step.apiKey} label="API ключ" />
+            <StepIndicator index={1} status={step.apiKey} label={selectedPaperId ? 'Аккаунт' : 'API ключ'} />
             <div className="ml-[15px] h-5 w-px bg-white/[.06]" />
             <StepIndicator index={2} status={sidebar2Status} label="Рекомендации" />
           </div>
@@ -402,9 +429,9 @@ export function QuickStartPage() {
                     <Key size={18} className="text-emerald-400" />
                   </div>
                   <div className="flex-1">
-                    <div className="text-[14px] font-semibold text-white">API ключ подключён</div>
+                    <div className="text-[14px] font-semibold text-white">{selectedPaperId ? 'Аккаунт подключён' : 'API ключ подключён'}</div>
                     <div className="text-[12px] text-slate-400">
-                      {accounts.filter(a => a.is_active).length} активных / {accounts.length} аккаунтов
+                      {selectedPaperId ? "Виртуальный" : <>{accounts.filter(a => a.is_active).length} активных / {accounts.length} аккаунтов</>}
                     </div>
                   </div>
                   <button onClick={() => navigate('/accounts')}
@@ -526,7 +553,7 @@ export function QuickStartPage() {
                     <div className="text-[12px] text-slate-400">
                       {drawdownPos.length} поз. · суммарно{' '}
                       <span className="text-rose-400 font-semibold">
-                        ${drawdownPos.reduce((s, p) => s + parseFloat(p.unrealisedPnl), 0).toFixed(2)}
+                        ${drawdownPos.reduce((s, p) => s + (parseFloat(p.unrealisedPnl) || 0), 0).toFixed(2)}
                       </span>
                     </div>
                   </div>

@@ -88,9 +88,8 @@ func (s *Server) PositionsStream(w http.ResponseWriter, r *http.Request) {
 	broadcastCh, unsub := s.subscribeBroadcast(accountID)
 	defer unsub()
 	if exchangeName == "binance" {
-		binance.RunPositionStream(r.Context(), conn, creds, label, broadcastCh)
+		binance.RunPositionStream(r.Context(), conn, creds, label, broadcastCh, r.URL.Query().Get("wallet_refresh") == "1")
 	} else {
-		trader.RunPositionStream(r.Context(), conn, creds, label, broadcastCh)
+		trader.RunPositionStream(r.Context(), conn, creds, label, broadcastCh, r.URL.Query().Get("wallet_refresh") == "1")
 	}
 }
-

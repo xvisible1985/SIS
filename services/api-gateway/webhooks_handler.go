@@ -124,6 +124,10 @@ func (s *Server) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 	var catalogSignalIDArg, customSignalIDArg any
 	if req.CatalogSignalID != "" {
+		if req.CatalogSignalID == signal.StructureBreakShortName {
+			writeError(w, http.StatusBadRequest, "Слом восходящей структуры доступен только в SignalBot")
+			return
+		}
 		// Must actually be computable server-side (pkg/signal registry) — catches ids that
 		// exist in signal_types (the admin catalog) but aren't a real candle-based signal,
 		// e.g. "bybit-news" (a fundamental trigger with no Go registry entry).
@@ -133,14 +137,7 @@ func (s *Server) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		catalogSignalIDArg = req.CatalogSignalID
 	} else {
-		var owns bool
-		if err := s.pool.QueryRow(r.Context(),
-			`SELECT EXISTS(SELECT 1 FROM custom_signals WHERE id=$1 AND owner_id=$2)`,
-			req.CustomSignalID, userID,
-		).Scan(&owns); err != nil || !owns {
-			writeError(w, http.StatusBadRequest, "custom signal not found")
-			return
-		}
+
 		customSignalIDArg = req.CustomSignalID
 		paramsMap = nil // a combo's legs each carry their own saved params, not a shared map
 	}
@@ -148,10 +145,19 @@ func (s *Server) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	var id, token string
 	err := s.pool.QueryRow(r.Context(),
 		`INSERT INTO webhooks (owner_id, catalog_signal_id, custom_signal_id, symbol, timeframe, params, platform, url)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, '')
+		 SELECT $1::uuid, $2::text, $3::uuid, $4::text, $5::text, $6::jsonb, $7::text, ''
+		 WHERE $3::uuid IS NULL OR EXISTS (
+			SELECT 1 FROM custom_signals
+			WHERE id=$3::uuid AND owner_id=$1::uuid AND deleted_at IS NULL
+			FOR SHARE
+		 )
 		 RETURNING id, token`,
 		userID, catalogSignalIDArg, customSignalIDArg, req.Symbol, req.Timeframe, req.Params, req.Platform,
 	).Scan(&id, &token)
+	if err == pgx.ErrNoRows {
+		writeError(w, http.StatusBadRequest, "custom signal not found")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db error")
 		return

@@ -134,6 +134,7 @@ func (s *Server) hedgeEngineTick(ctx context.Context) {
 func (s *Server) processHedgeBot(ctx context.Context, botID, ownerID, accountID string, whitelist, blacklist []string, cfg botCfgJSON, watches map[string]hedgeWatchEntry, pairedWatches map[string]pairedCloseWatchEntry) {
 	ex, err := s.loadBotAccountExchange(ctx, accountID)
 	if err != nil {
+		s.publishHedgeActivationChecks(ctx, botID, "account_unavailable", nil)
 		s.logBotEvent(ctx, botID,
 			fmt.Sprintf("Хедж: ошибка ключей аккаунта: %v", err), "error", "system")
 		return
@@ -141,6 +142,7 @@ func (s *Server) processHedgeBot(ctx context.Context, botID, ownerID, accountID 
 
 	rawPositions, err := ex.FetchPositions(ctx)
 	if err != nil {
+		s.publishHedgeActivationChecks(ctx, botID, "positions_unavailable", nil)
 		s.logBotEvent(ctx, botID,
 			fmt.Sprintf("Хедж: ошибка получения позиций: %v", err), "error", "system")
 		return
@@ -156,11 +158,17 @@ func (s *Server) processHedgeBot(ctx context.Context, botID, ownerID, accountID 
 	}
 
 	s.checkHedgeDeactivation(ctx, botID, accountID, cfg, ex, posMap)
-	s.checkHedgeActivation(ctx, botID, ownerID, accountID, whitelist, blacklist, cfg, ex, posMap, watches)
+	checks := s.checkHedgeActivation(ctx, botID, ownerID, accountID, whitelist, blacklist, cfg, ex, posMap, watches)
+	for _, position := range badPositions {
+		check := newHedgeActivationCheck(position.Symbol, hedgeSideToDir(position.Side), cfg)
+		check.Result = "invalid_position"
+		checks = append(checks, check)
+	}
 	s.buildPairedCloseWatches(ctx, botID, accountID, "hedge", cfg, posMap, pairedWatches)
 	if cfg.RescuePartialCloseEnabled {
 		s.checkRescuePartialClose(ctx, botID, accountID, cfg, ex, posMap)
 	}
+	s.publishHedgeActivationChecks(ctx, botID, "checked", checks)
 }
 
 // ── Data types ────────────────────────────────────────────────────────────────
@@ -917,7 +925,7 @@ func symbolPassesHedgeFilter(symbol string, whitelist, blacklist, delistSymbols 
 
 // checkHedgeActivation iterates over open exchange positions and creates hedge
 // strategies for those that meet the activation criteria and have no active hedge yet.
-func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accountID string, whitelist, blacklist []string, cfg botCfgJSON, ex trader.Exchange, posMap map[string]map[string]hedgePosInfo, watches map[string]hedgeWatchEntry) {
+func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accountID string, whitelist, blacklist []string, cfg botCfgJSON, ex trader.Exchange, posMap map[string]map[string]hedgePosInfo, watches map[string]hedgeWatchEntry) []*hedgeActivationCheck {
 	delistSymbols := s.GetDelistingSymbols()
 
 	// Resolve/validate activation signals once per bot call, not once per position below —
@@ -948,14 +956,16 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 		ownBotID = ""
 	}
 
+	checks := make([]*hedgeActivationCheck, 0)
 	for _, bySymbol := range posMap {
 		for side, pos := range bySymbol {
+			mainDir := hedgeSideToDir(side)
+			check := newHedgeActivationCheck(pos.Symbol, mainDir, cfg)
+			checks = append(checks, check)
 			// Blacklists always block regardless of whitelist logic.
 			if !symbolPassesHedgeFilter(pos.Symbol, nil, blacklist, delistSymbols) {
 				continue
 			}
-
-			mainDir := hedgeSideToDir(side)
 
 			if !s.positionPassesBotFilter(ctx, accountID, pos.Symbol, mainDir,
 				nil, cfg.HedgeBotBlacklist) {
@@ -1027,7 +1037,8 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 					   AND status IN ('active','finishing')
 					 LIMIT 1`,
 					mainStrategyID).Scan(&existingID); err == nil {
-					continue // already claimed by another hedge bot
+					check.Result = "already_hedged"
+					continue
 				}
 			}
 			// Fallback (manual positions with no strategy record): check by account+symbol+dir.
@@ -1041,7 +1052,8 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 					   AND b.strategy_config->>'bot_kind' = 'hedge'
 					 LIMIT 1`,
 					accountID, pos.Symbol, hedgeDir).Scan(&existingID); err == nil {
-					continue // already hedged by another hedge bot
+					check.Result = "already_hedged"
+					continue
 				}
 			}
 
@@ -1054,7 +1066,8 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 					   AND status IN ('active','finishing')
 					 LIMIT 1`,
 					botID, pos.Symbol, hedgeDir).Scan(&existingID); err == nil {
-					continue // this bot already has a hedge
+					check.Result = "already_hedged"
+					continue
 				}
 			}
 
@@ -1069,7 +1082,8 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 					mainStrategyID).Scan(&cycleID)
 
 				if cycleID == "" {
-					continue // no active cycle — nothing to hedge yet
+					check.Result = "no_cycle"
+					continue
 				}
 
 				// Require the last grid level (highest level_idx) to be filled before activation.
@@ -1088,6 +1102,7 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 						"Хедж: %s — сетка не заполнена до конца, ожидаем последнего ордера",
 						pos.Symbol,
 					), "info", "system")
+					check.Result = "waiting_grid"
 					continue
 				}
 
@@ -1105,7 +1120,10 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 			}
 
 			// Check activation criteria (skipped when force activation is enabled).
-			if !cfg.HedgeForceActivation && !meetsActivationCriteria(evalPos, cfg) {
+			thresholdMet := cfg.HedgeForceActivation || meetsActivationCriteria(evalPos, cfg)
+			check.recordThreshold(evalPos, cfg, thresholdMet)
+			if !thresholdMet {
+				check.Result = "waiting_threshold"
 				s.logBotEvent(ctx, botID, fmt.Sprintf(
 					"Хедж: %s %s — критерий не выполнен (evalEntry=%.8f markPrice=%.8f drawdown=%.2f%% порог=%.2f%%)",
 					pos.Symbol, mainDir, evalPos.EntryPrice, evalPos.MarkPrice,
@@ -1138,6 +1156,7 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 			// Optional activation signal filter
 			if len(cfg.ActivationSignals) > 0 {
 				if !activationSignalsValid {
+					check.Result = "invalid_signal"
 					continue
 				}
 				sigCfgs := activationSigCfgs
@@ -1157,7 +1176,10 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 				} else {
 					want = signal.Buy
 				}
+				check.SignalState = state
+				check.SignalTimeframe = interval
 				if state != want {
+					check.Result = "waiting_signal"
 					s.logBotEvent(ctx, botID,
 						fmt.Sprintf("Хедж: %s %s — условие выполнено, сигнал не подтверждён (%v), пропуск",
 							pos.Symbol, mainDir, state),
@@ -1166,11 +1188,17 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 				}
 			}
 
+			if !s.allowHedgeActivationByInstrument(ctx, botID, accountID, pos.Symbol, cfg, ex) {
+				check.Result = "instrument_blocked"
+				continue
+			}
+
 			// Handle conflicting strategy in the hedge slot.
 			// suspendedSlotID is non-empty when HedgeCloseType=2: the strategy was suspended
 			// and must be linked to the new hedge for restoration on deactivation.
 			suspendedSlotID, ok := s.resolveHedgeSlotConflict(ctx, botID, accountID, pos.Symbol, hedgeDir, cfg, ex, posMap)
 			if !ok {
+				check.Result = "slot_conflict"
 				continue
 			}
 
@@ -1189,10 +1217,15 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 			}
 			hedgeStrategyID, err := s.createBotStrategy(ctx, b, cfg, pos.Symbol, hedgeDir, 0, mainStrategyID, nil)
 			if err != nil {
+				check.Result = "creation_failed"
 				s.logBotEvent(ctx, botID,
 					fmt.Sprintf("Хедж: ошибка создания %s %s: %v", pos.Symbol, hedgeDir, err),
 					"error", "hedge")
 			} else {
+				check.Result = "not_created"
+				if hedgeStrategyID != "" {
+					check.Result = "activated"
+				}
 				s.logBotEvent(ctx, botID,
 					fmt.Sprintf("Хедж: активирован %s %s (тип=%d, порог=%.4g)",
 						pos.Symbol, hedgeDir, cfg.HedgeActType, cfg.HedgeActValue),
@@ -1230,10 +1263,10 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 					}
 					carriedPnl := s.carryForwardHedgeAccumulatedPnl(ctx, botID, pos.Symbol, hedgeDir)
 					if _, sessErr := s.pool.Exec(ctx,
-						`INSERT INTO hedge_sessions (bot_id, main_strategy_id, hedge_strategy_id, main_entry_at_start, accumulated_pnl)
-						 VALUES ($1, $2, $3, $4, $5)
+						`INSERT INTO hedge_sessions (bot_id, main_strategy_id, hedge_strategy_id, main_entry_at_start, accumulated_pnl, activation_check)
+						 VALUES ($1, $2, $3, $4, $5, $6)
 						 ON CONFLICT (hedge_strategy_id) WHERE ended_at IS NULL DO NOTHING`,
-						botID, mainStratIDPtr, hedgeStrategyID, mainEntryAtStart, carriedPnl,
+						botID, mainStratIDPtr, hedgeStrategyID, mainEntryAtStart, carriedPnl, check,
 					); sessErr != nil {
 						s.logBotEvent(ctx, botID,
 							fmt.Sprintf("Хедж: ошибка записи сессии: %v", sessErr),
@@ -1249,6 +1282,7 @@ func (s *Server) checkHedgeActivation(ctx context.Context, botID, ownerID, accou
 	if cfg.HedgeForceActivation && len(whitelist) > 0 {
 		s.checkHedgeForceStandaloneActivation(ctx, botID, ownerID, accountID, whitelist, blacklist, delistSymbols, cfg)
 	}
+	return checks
 }
 
 // checkHedgeForceStandaloneActivation creates hedge strategies for symbols in the whitelist

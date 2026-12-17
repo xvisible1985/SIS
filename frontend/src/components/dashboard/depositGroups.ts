@@ -1,6 +1,6 @@
 import type { DepositDay } from '../../api/dashboard'
 
-export type DepositGroup = 'day' | 'week' | 'month'
+export type DepositGroup = 'day' | 'week' | 'month' | 'year'
 
 export interface DepositSlice extends DepositDay {
   /** main human-readable label, e.g. "Вс, 26 октября" / "20–26 октября" / "Октябрь 2026" */
@@ -108,7 +108,7 @@ export function groupDepositDays(days: DepositDay[], mode: DepositGroup, now: Da
   const buckets = new Map<string, DepositDay[]>()
   for (const d of days) {
     const dt = parse(d.day)
-    const key = mode === 'day' ? d.day : mode === 'week' ? iso(weekStart(dt)) : d.day.slice(0, 7)
+    const key = mode === 'day' ? d.day : mode === 'week' ? iso(weekStart(dt)) : mode === 'month' ? d.day.slice(0, 7) : d.day.slice(0, 4)
     const list = buckets.get(key)
     if (list) list.push(d)
     else buckets.set(key, [d])
@@ -123,10 +123,10 @@ export function groupDepositDays(days: DepositDay[], mode: DepositGroup, now: Da
     let names: { label: string; sublabel: string }
     if (mode === 'day') names = dayLabel(first.day, year)
     else if (mode === 'week') names = weekLabel(parse(key))
-    else {
+    else if (mode === 'month') {
       const [y, m] = key.split('-').map(Number)
       names = { label: `${MONTHS_NOM[m - 1]} ${y}`, sublabel: '' }
-    }
+    } else names = { label: key, sublabel: '' }
     out.push({
       ...names,
       span: list.length,

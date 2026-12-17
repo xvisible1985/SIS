@@ -1,5 +1,5 @@
 import { apiClient } from './client'
-import type { CustomSignal } from '../types'
+import type { CustomSignal, SignalCardStyle } from '../types'
 
 export interface ComboComponentInput {
   signal_id: string
@@ -11,9 +11,13 @@ export async function listCustomSignals(): Promise<CustomSignal[]> {
   return res.data
 }
 
-export async function createCustomSignal(name: string, badge: string, components: ComboComponentInput[]): Promise<{ id: string }> {
-  const res = await apiClient.post<{ id: string }>('/custom-signals', { name, badge, components })
+export async function createCustomSignal(name: string, badge: string, components: ComboComponentInput[], cardStyle?: SignalCardStyle): Promise<{ id: string }> {
+  const res = await apiClient.post<{ id: string }>('/custom-signals', { name, badge, components, card_style: cardStyle })
   return res.data
+}
+
+export async function setCustomSignalPinned(id: string, pinned: boolean): Promise<void> {
+  await apiClient.patch(`/custom-signals/${id}/pin`, { pinned })
 }
 
 export async function deleteCustomSignal(id: string): Promise<void> {

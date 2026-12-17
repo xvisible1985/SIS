@@ -24,11 +24,11 @@ type StrategyRunner struct {
 	strategy Strategy
 	runner   *AccountRunner
 
-	cycle                   *Cycle
-	levels                  []GridLevel
+	cycle  *Cycle
+	levels []GridLevel
 	// alsSafeAnchor is the trigger price of the most recent ALS per-level stop that fired and
 	// whose level has not been re-armed yet (0 = no Safe Zone active). See alsRearmStoppedLevels.
-	alsSafeAnchor float64
+	alsSafeAnchor           float64
 	tpOrderID               string
 	slOrderID               string
 	tpPlaceSeq              int
@@ -758,7 +758,7 @@ func (sr *StrategyRunner) checkPositionGone(ctx context.Context) bool {
 		sr.tpPlaceSeq++
 		dustLinkID := fmt.Sprintf("SIS_STR-%s-scl-%d-%d", sr.strategy.ID[:8], sr.selfCloseCycleNum(), sr.tpPlaceSeq)
 		sr.mu.Unlock()
-		_, closeErr := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+		_, closeErr := sr.placeOrder(ctx, trader.OrderRequest{
 			Symbol:      sr.strategy.Symbol,
 			Category:    sr.strategy.Category,
 			Side:        closeSide,
@@ -889,7 +889,7 @@ func (sr *StrategyRunner) closeDustPosition(ctx context.Context) {
 		sr.tpPlaceSeq++
 		dustLinkID := fmt.Sprintf("SIS_STR-%s-scl-%d-%d", sr.strategy.ID[:8], sr.selfCloseCycleNum(), sr.tpPlaceSeq)
 		sr.mu.Unlock()
-		_, closeErr := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+		_, closeErr := sr.placeOrder(ctx, trader.OrderRequest{
 			Symbol:      symbol,
 			Category:    category,
 			Side:        closeSide,
@@ -1167,7 +1167,7 @@ func (sr *StrategyRunner) reconcileOrders(ctx context.Context) bool {
 
 	// Place market order — no lock held.
 	sr.info(ctx, fmt.Sprintf("reconcile: L%d цена прошла уровень, исполняю маркетом", nearestLevelIdx))
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:      symbol,
 		Category:    category,
 		Side:        nearestSide,
@@ -1384,7 +1384,7 @@ func (sr *StrategyRunner) closePositionAtMarket(ctx context.Context, reason stri
 	qty := trader.FormatQty(totalQty, sr.instr.QtyStep, sr.instr.MinQty)
 	sr.tpPlaceSeq++
 	linkID := fmt.Sprintf("SIS_STR-%s-scl-%d-%d", sr.strategy.ID[:8], sr.selfCloseCycleNum(), sr.tpPlaceSeq)
-	_, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	_, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:      sr.strategy.Symbol,
 		Category:    sr.strategy.Category,
 		Side:        closeSide,
@@ -1429,7 +1429,7 @@ func (sr *StrategyRunner) closeGhostPosition(ctx context.Context, exchangeSize f
 	}
 	sr.tpPlaceSeq++
 	linkID := fmt.Sprintf("SIS_STR-%s-scl-%d-%d", sr.strategy.ID[:8], sr.selfCloseCycleNum(), sr.tpPlaceSeq)
-	_, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	_, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:      sr.strategy.Symbol,
 		Category:    sr.strategy.Category,
 		Side:        closeSide,
@@ -2075,7 +2075,7 @@ func (sr *StrategyRunner) placeLevelsBatch(ctx context.Context, indices []int) {
 		items[j] = item
 	}
 
-	results, err := sr.runner.Exchange().PlaceOrderBatch(ctx, trader.BatchPlaceRequest{
+	results, err := sr.placeOpeningBatch(ctx, trader.BatchPlaceRequest{
 		Category: sr.strategy.Category,
 		Request:  items,
 	})
@@ -2233,7 +2233,7 @@ func (sr *StrategyRunner) placeLevel(ctx context.Context, idx int) error {
 	ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "level"}
 	sr.runner.RegisterOrder(linkID, ref)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, req)
+	result, err := sr.placeOrder(ctx, req)
 	if err != nil {
 		sr.runner.UnregisterOrder(linkID)
 		if isDuplicateLinkId(err) {
@@ -2688,7 +2688,7 @@ func (sr *StrategyRunner) updateTP(ctx context.Context) error {
 	// (which checks the live orderIndex) never cancels a freshly-placed TP.
 	tpRef := orderRef{strategyID: sr.strategy.ID, refType: "tp"}
 	sr.runner.RegisterOrder(linkID, tpRef)
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:      sr.strategy.Symbol,
 		Category:    sr.strategy.Category,
 		Side:        tpSide,
@@ -2886,7 +2886,7 @@ func (sr *StrategyRunner) updateSL(ctx context.Context) error {
 	// cancels a freshly-placed SL.
 	slRef := orderRef{strategyID: sr.strategy.ID, refType: "sl"}
 	sr.runner.RegisterOrder(linkID, slRef)
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:           sr.strategy.Symbol,
 		Category:         sr.strategy.Category,
 		Side:             slSide,
@@ -3981,7 +3981,7 @@ func (sr *StrategyRunner) resumeGridAfterSignal(ctx context.Context) {
 		linkID := fmt.Sprintf("SIS_STR-%s-%d-%d-%d", sr.strategy.ID[:8], sr.cycle.CycleNum, l.LevelIdx, sr.repriceGen)
 		ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "level"}
 		sr.runner.RegisterOrder(linkID, ref)
-		result, placeErr := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+		result, placeErr := sr.placeOrder(ctx, trader.OrderRequest{
 			Symbol:      sr.strategy.Symbol,
 			Category:    sr.strategy.Category,
 			Side:        l.Side,
@@ -4673,7 +4673,13 @@ func (sr *StrategyRunner) handlePositionCloseRetry(ctx context.Context) {
 		log.Printf("strategy %s: handlePositionCloseRetry: fetch positions failed (%v) — deferring close", sr.strategy.ID, err)
 		return
 	}
+	if sr.runner.exchangeName == "binance" {
+		sr.runner.applyPositionSnapshot(positions)
+	}
 	if positionOpenOnExchange(positions, symbol, hedgeMode, dir) {
+		if sr.runner.exchangeName == "binance" {
+			return
+		}
 		log.Printf("strategy %s: position still open on exchange — ignoring spurious size=0 event", sr.strategy.ID)
 		return
 	}
@@ -5247,7 +5253,7 @@ func (sr *StrategyRunner) retryTPAfterCancelStale(ctx context.Context, tpSide, t
 	// A short pause lets Bybit's matching engine process the cancellations first.
 	time.Sleep(400 * time.Millisecond)
 
-	result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+	result, err := sr.placeOrder(ctx, trader.OrderRequest{
 		Symbol:      sr.strategy.Symbol,
 		Category:    sr.strategy.Category,
 		Side:        tpSide,
@@ -5412,7 +5418,7 @@ func (sr *StrategyRunner) handlePartialPositionChange(ctx context.Context, excha
 				))
 				sr.tpPlaceSeq++
 				remnantLinkID := fmt.Sprintf("SIS_STR-%s-scl-%d-%d", sr.strategy.ID[:8], sr.selfCloseCycleNum(), sr.tpPlaceSeq)
-				if _, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+				if _, err := sr.placeOrder(ctx, trader.OrderRequest{
 					Symbol:      sr.strategy.Symbol,
 					Category:    sr.strategy.Category,
 					Side:        closeSide,
@@ -5942,7 +5948,7 @@ func (sr *StrategyRunner) gridVirtualPriceTick(ctx context.Context, price float6
 		ref := orderRef{strategyID: sr.strategy.ID, levelID: l.ID, refType: "level"}
 		linkID := fmt.Sprintf("SIS_STR-%s-%d-%d-%d-v", sr.strategy.ID[:8], sr.cycle.CycleNum, l.LevelIdx, sr.repriceGen)
 		sr.runner.RegisterOrder(linkID, ref)
-		result, err := sr.runner.Exchange().PlaceOrder(ctx, trader.OrderRequest{
+		result, err := sr.placeOrder(ctx, trader.OrderRequest{
 			Symbol:      sr.strategy.Symbol,
 			Category:    sr.strategy.Category,
 			Side:        l.Side,

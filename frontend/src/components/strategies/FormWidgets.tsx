@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import ReactDOM from 'react-dom'
-import { SIGNALS } from '../../features/indicators/signals'
+import { SIGNALS, STRUCTURE_BREAK_SHORT_ID, STRUCTURE_BREAK_TIMEFRAMES } from '../../features/indicators/signals'
 import { INDICATORS } from '../../features/indicators/indicators'
 import type { SignalConfig, CustomSignal } from '../../types'
 import { apiClient } from '../../api/client'
@@ -23,18 +23,20 @@ export function useAllowedSignalIds(): { ids: Set<string> | null; loading: boole
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
     setLoading(true)
-    apiClient.get<{ id: string; status: string }[]>('/admin/signal-types')
-      .then(res => {
-        setIds(new Set(res.data.filter(s => s.status !== 'disabled').map(s => s.id)))
-        setLoading(false)
+    apiClient.get<{ id: string; status: string }[]>('/admin/signal-types', { signal })
+      .then(res => new Set(res.data.filter(item => item.status !== 'disabled').map(item => item.id)))
+      .catch(async () => {
+        if (signal.aborted) return null
+        const res = await apiClient.get<{ id: string }[]>('/signal-types', { signal })
+        return new Set(res.data.map(item => item.id))
       })
-      .catch(() =>
-        apiClient.get<{ id: string }[]>('/signal-types')
-          .then(res => { setIds(new Set(res.data.map(s => s.id))) })
-          .catch(() => setIds(null))
-          .finally(() => setLoading(false))
-      )
+      .then(result => { if (!signal.aborted) setIds(result) })
+      .catch(() => { if (!signal.aborted) setIds(null) })
+      .finally(() => { if (!signal.aborted) setLoading(false) })
+    return () => controller.abort()
   }, [])
 
   return { ids, loading }
@@ -115,6 +117,8 @@ export function Tip({ text }: { text: string }) {
 
 /** Human-readable labels for segmented param option values. */
 const SEGMENTED_LABELS: Record<string, string> = {
+  notional: 'Номинал',
+  risk:     'Риск',
   trend:    'Тренд',
   flat:     'Боковик',
   bull:     'Лонг',
@@ -129,6 +133,7 @@ const SEGMENTED_LABELS: Record<string, string> = {
 const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1D'] as const
 
 function inferSignalDir(sc: { name: string; params?: Record<string, unknown> }): 'buy' | 'sell' | 'neutral' {
+  if (sc.name === STRUCTURE_BREAK_SHORT_ID) return 'sell'
   const dir = sc.params?.dir as string | undefined
   if (dir === 'вверх' || dir === 'up' || dir === 'bull' || dir === 'лонг') return 'buy'
   if (dir === 'вниз' || dir === 'down' || dir === 'bear' || dir === 'short') return 'sell'
@@ -155,7 +160,7 @@ export function sigPriorityKey(sc: SignalConfig): string {
   return tf ? `${sc.name}:${tf}` : sc.name
 }
 
-export function SignalPickerField({ configs, onChange, onAutoSave, direction, liveSignal, priorityKey, onPriorityChange }: {
+export function SignalPickerField({ configs, onChange, onAutoSave, direction, liveSignal, priorityKey, onPriorityChange, allowBotEntryOnly = false }: {
   configs: SignalConfig[]
   onChange: (configs: SignalConfig[]) => void
   onAutoSave?: (configs: SignalConfig[]) => void
@@ -165,6 +170,7 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
   priorityKey?: string
   /** Called when user clicks the priority star; passes undefined to clear */
   onPriorityChange?: (key: string | undefined) => void
+  allowBotEntryOnly?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<'list' | 'config' | 'edit'>('list')
@@ -191,9 +197,9 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
     return () => document.removeEventListener('mousedown', h)
   }, [open])
 
-  function computeDropStyle() {
-    if (!buttonRef.current) return
-    const r = buttonRef.current.getBoundingClientRect()
+  function computeDropStyle(anchor = buttonRef.current as HTMLElement | null) {
+    if (!anchor) return
+    const r = anchor.getBoundingClientRect()
     const dropW = 288 // w-72
     const spaceBelow = window.innerHeight - r.bottom
     const above = spaceBelow < 320 && r.top > 320
@@ -219,27 +225,28 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
     setOpen(false); setStep('list'); setPicked(null); setEditingIdx(null)
   }
 
-  function openEdit(sc: SignalConfig, idx: number) {
+  function openEdit(sc: SignalConfig, idx: number, anchor: HTMLElement) {
     if (sc.custom_signal_id) return // combo legs have nothing to configure at this level
     const allPickable = [...SIGNALS, ...(INDICATORS as unknown as typeof SIGNALS)]
     const sig = allPickable.find(s => s.id === sc.name)
-    if (!sig) return
+    if (!sig || (sig.botEntryOnly && !allowBotEntryOnly)) return
     setPicked(sig)
-    setParams({ ...(sc.params ?? {}) })
+    setParams(sig.botEntryOnly ? { ...sig.defaults, ...sc.params } : { ...(sc.params ?? {}) })
     setEditingIdx(idx)
     setStep('edit')
-    computeDropStyle()
+    computeDropStyle(anchor)
     setOpen(true)
   }
 
   function handleAdd() {
-    if (!picked) return
-    onChange([...configs, { name: picked.id, params }])
+    if (!picked || entrySettingsInvalid) return
+    const next = { name: picked.id, params }
+    onChange(picked.id === STRUCTURE_BREAK_SHORT_ID ? [next] : [...configs, next])
     setOpen(false); setStep('list'); setPicked(null); setEditingIdx(null)
   }
 
   function handleApplyEdit() {
-    if (editingIdx == null) return
+    if (editingIdx == null || entrySettingsInvalid) return
     const newConfigs = configs.map((c, i) => i === editingIdx ? { ...c, params } : c)
     onChange(newConfigs)
     onAutoSave?.(newConfigs)
@@ -256,14 +263,30 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
   const available = allowedLoading
     ? []
     : allPickable.filter(s =>
-        (allowedIds === null || allowedIds.has(s.id))
+        (allowedIds === null || allowedIds.has(s.id)) && (!s.botEntryOnly || allowBotEntryOnly)
       )
+
+  const hasBotEntrySignal = configs.some(signal => signal.name === STRUCTURE_BREAK_SHORT_ID)
+  const isBotEntryConfig = picked?.id === STRUCTURE_BREAK_SHORT_ID
+  const entrySettingsInvalid = isBotEntryConfig && (
+    !STRUCTURE_BREAK_TIMEFRAMES.some(timeframe => timeframe.value === params.tf) ||
+    !picked.params.every(param => {
+      const value = params[param.key]
+      if (param.kind === 'segmented') return typeof value === 'string' && param.options.includes(value)
+      if (typeof value !== 'number' || !Number.isFinite(value)) return false
+      if (param.key === 'size_usdt') return value > 0
+      return (param.key === 'min_trend_growth_pct' || Number.isInteger(value)) && value >= (param.min ?? 0) && value <= (param.max ?? Infinity)
+    })
+  )
 
   return (
     <div className="flex flex-col gap-1.5">
       {configs.map((sc, idx) => {
         const sig = sc.custom_signal_id ? undefined : SIGNALS.find(s => s.id === sc.name) ?? (INDICATORS as any[]).find(i => i.id === sc.name)
-        const tf = sc.params?.tf as string | undefined
+        const rawTf = sc.params?.tf as string | undefined
+        const tf = sc.name === STRUCTURE_BREAK_SHORT_ID
+          ? STRUCTURE_BREAK_TIMEFRAMES.find(timeframe => timeframe.value === rawTf)?.label ?? rawTf
+          : rawTf
         const statusKey = inferSignalDir(sc)
         const CARD_STYLE = {
           buy:     { bg: 'rgba(65,210,139,.07)',  border: 'rgba(65,210,139,.22)',  name: '#a7f3d0' },
@@ -352,7 +375,7 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
               })()}
               {!sc.custom_signal_id && (
                 <button
-                  onClick={() => openEdit(sc, idx)}
+                  onClick={event => openEdit(sc, idx, event.currentTarget)}
                   className="shrink-0 w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-slate-500 hover:text-[#8babff] hover:bg-black/20 transition-colors"
                   title="Редактировать"
                 >
@@ -376,7 +399,7 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
       })}
 
       <div ref={ref} className="relative">
-        <button
+        {!hasBotEntrySignal && <button
           ref={buttonRef}
           onClick={() => {
             if (!open) { computeDropStyle(); setStep('list'); setPicked(null) }
@@ -385,7 +408,7 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
           className="w-full border border-dashed border-blue-800 text-blue-500 rounded-md py-1.5 text-[11px] hover:border-blue-600 hover:text-blue-400 transition-colors"
         >
           + Добавить сигнал
-        </button>
+        </button>}
 
         {open && ReactDOM.createPortal(
           <div ref={dropRef} style={dropStyle} className="bg-[#0d1628] border border-white/[.10] rounded-xl shadow-2xl overflow-hidden">
@@ -431,7 +454,7 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
                 )}
               </div>
             ) : (step === 'config' || step === 'edit') && picked ? (
-              <div className="p-3 space-y-3">
+              <div className={isBotEntryConfig ? 'max-h-[min(60vh,28rem)] overflow-y-auto p-3 space-y-3' : 'p-3 space-y-3'}>
                 <div className="flex items-center gap-2">
                   <span className="w-8 h-6 shrink-0 rounded-[4px] bg-[#1a2545] border border-[rgba(91,140,255,.3)] text-[#8babff] font-bold text-[9px] flex items-center justify-center">
                     {picked.abbr}
@@ -448,20 +471,24 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
                   </button>
                 </div>
 
+                {isBotEntryConfig && step === 'config' && configs.length > 0 && (
+                  <p className="text-[11px] text-slate-400">Этот сигнал заменит остальные сигналы активации.</p>
+                )}
+
                 {'tf' in (picked.defaults ?? {}) && (
                 <div>
                   <div className="text-[10px] text-slate-500 mb-1.5">Таймфрейм</div>
                   <div className="flex gap-1 flex-wrap">
-                    {TIMEFRAMES.map(t => (
-                      <button key={t}
-                        onClick={() => setParams(p => ({ ...p, tf: t }))}
+                    {(isBotEntryConfig ? STRUCTURE_BREAK_TIMEFRAMES : TIMEFRAMES.map(value => ({ value, label: value }))).map(t => (
+                      <button key={t.value} type="button" aria-pressed={(params.tf ?? picked.defaults?.tf) === t.value}
+                        onClick={() => setParams(p => ({ ...p, tf: t.value }))}
                         className={`px-2 py-1 rounded-[5px] text-[10px] font-semibold transition-colors ${
-                          (params.tf ?? picked.defaults?.tf) === t
+                          (params.tf ?? picked.defaults?.tf) === t.value
                             ? 'bg-blue-700 text-white'
                             : 'bg-[#0e1525] text-slate-400 hover:bg-white/[.06]'
                         }`}
                       >
-                        {t}
+                        {t.label}
                       </button>
                     ))}
                   </div>
@@ -475,7 +502,7 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
                       <div className="text-[10px] text-slate-500 mb-1.5">{p.label}</div>
                       {p.kind === 'number' ? (
                         <input
-                          type="number" step={p.step ?? 1}
+                          type="number" step={p.step ?? 1} min={p.min} max={p.max} aria-label={p.label}
                           value={typeof val === 'number' ? val : 0}
                           onChange={e => setParams(pr => ({ ...pr, [p.key]: Number(e.target.value) }))}
                           className="w-full bg-[#0e1525] border border-white/10 rounded-md px-2.5 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-blue-500"
@@ -498,9 +525,9 @@ export function SignalPickerField({ configs, onChange, onAutoSave, direction, li
                   )
                 })}
 
-                <button
+                <button type="button" disabled={entrySettingsInvalid}
                   onClick={step === 'edit' ? handleApplyEdit : handleAdd}
-                  className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white text-[12px] font-semibold rounded-lg transition-colors"
+                  className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white text-[12px] font-semibold rounded-lg transition-colors disabled:opacity-40"
                 >
                   {step === 'edit' ? 'Применить' : 'Добавить сигнал'}
                 </button>
@@ -545,7 +572,7 @@ export function SignalGateField({
   const allPickable = [...SIGNALS, ...(INDICATORS as unknown as typeof SIGNALS)]
   const available = allowedLoading
     ? []
-    : allPickable.filter(s => allowedIds === null || allowedIds.has(s.id))
+    : allPickable.filter(s => (allowedIds === null || allowedIds.has(s.id)) && !s.botEntryOnly)
 
   useEffect(() => {
     if (!open) return

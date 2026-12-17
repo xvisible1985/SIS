@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { FeaturedBot, MyBot } from './ui-types';
 import { MyBotsSection } from './sections/MyBotsSection';
@@ -6,18 +6,20 @@ import { LibrarySection } from './sections/LibrarySection';
 
 type Props = {
   myBots: MyBot[];
-  featured: FeaturedBot[];
+  featured?: FeaturedBot[];
+  renderCard?: (bot: MyBot) => ReactNode;
+  status?: ReactNode;
 
   /** Мои боты */
-  onCreateBot:    () => void;
-  onExportBots:   () => void;
+  onCreateBot?:    () => void;
+  onExportBots?:   () => void;
   onToggleBot:    (botId: string, next: 'running' | 'paused') => void;
   onEditBot:      (botId: string) => void;
-  onDeleteBot:    (botId: string) => void;
-  onRequestApproval: (botId: string) => void;
+  onDeleteBot?:    (botId: string) => void;
+  onRequestApproval?: (botId: string) => void;
 
   /** Библиотека */
-  onCloneTpl: (tplId: string, sourceRect: DOMRect) => void;
+  onCloneTpl?: (tplId: string, sourceRect: DOMRect) => void;
 };
 
 type FlyState = { sourceRect: DOMRect };
@@ -89,14 +91,14 @@ export function BotsPage({
   myBots, featured,
   onCreateBot, onExportBots, onToggleBot, onEditBot, onDeleteBot,
   onRequestApproval,
-  onCloneTpl,
+  onCloneTpl, renderCard, status,
 }: Props) {
   const runningCount = myBots.filter((b) => b.status === 'running').length;
   const myBotsSectionRef = useRef<HTMLElement | null>(null);
   const [flyState, setFlyState] = useState<FlyState | null>(null);
 
   function handleClone(tplId: string, sourceRect: DOMRect) {
-    onCloneTpl(tplId, sourceRect);
+    onCloneTpl?.(tplId, sourceRect);
     // анимируем только если у нас есть реальный rect (не из модалки)
     if (sourceRect.width > 0) {
       setFlyState({ sourceRect });
@@ -127,8 +129,9 @@ export function BotsPage({
           </span>
         </div>
         <p className="mt-1.5 max-w-[680px] text-[13px] leading-relaxed text-slate-400">
-          Запускай готовые торговые стратегии или создавай свои. Все боты работают на твоих API-ключах,
-          под контролем NovaBot.
+          {onCloneTpl
+            ? 'Запускай готовые торговые стратегии или создавай свои. Все боты работают на твоих API-ключах, под контролем NovaBot.'
+            : 'Настраивай и запускай AI-Bot на выбранном виртуальном аккаунте.'}
         </p>
       </header>
 
@@ -141,14 +144,18 @@ export function BotsPage({
         onEdit={onEditBot}
         onDelete={onDeleteBot}
         onRequestApproval={onRequestApproval}
-        onDropBot={(botId) => onCloneTpl(botId, new DOMRect())}
+        onDropBot={onCloneTpl && ((botId) => onCloneTpl(botId, new DOMRect()))}
+        renderCard={renderCard}
+        status={status}
       />
 
-      <LibrarySection
-        bots={featured}
-        ownedTplIds={new Set(myBots.map((b) => b.tplId).filter(Boolean) as string[])}
-        onClone={handleClone}
-      />
+      {featured && onCloneTpl && (
+        <LibrarySection
+          bots={featured}
+          ownedTplIds={new Set(myBots.map((b) => b.tplId).filter(Boolean) as string[])}
+          onClone={handleClone}
+        />
+      )}
     </div>
   );
 }

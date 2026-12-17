@@ -55,6 +55,7 @@ function mapPosition(p: any): Position {
     positionIM: positionIM && positionIM > 0 ? positionIM : undefined,
     trailingStop: p.trailingStop ?? '',
     activePrice: p.activePrice ?? '',
+    takeProfit: p.takeProfit,
     stopLoss: p.stopLoss ?? '',
   }
 }
@@ -70,6 +71,7 @@ function mapOrder(o: any): ActiveOrder {
     qty: o.qty ?? '',
     cumExecQty: o.cumExecQty ?? '0',
     orderStatus: o.orderStatus,
+    stopOrderType: o.stopOrderType,
     triggerPrice: o.triggerPrice ?? '',
     category: o.category ?? 'linear',
     orderFilter: o.orderFilter ?? (o.triggerPrice ? 'StopOrder' : 'Order'),
@@ -90,6 +92,7 @@ export function usePositionsWs(accountId: string | null) {
   const [executions, setExecutions] = useState<ChartExecution[]>([])
   const [log, setLog] = useState<LogEntry[]>([])
   const [status, setStatus] = useState<WsStatus>('connecting')
+  const [snapshotAccountId, setSnapshotAccountId] = useState<string | null>(null)
   const [accountName, setAccountName] = useState(initialName)
   const [loading, setLoading] = useState(!fromCache && !ls)
   const [freeMargin, setFreeMargin] = useState<number | null>(null)
@@ -125,6 +128,9 @@ export function usePositionsWs(accountId: string | null) {
     const ws = new WebSocket(url)
     wsRef.current = ws
     setStatus('connecting')
+    setSnapshotAccountId(null)
+    let positionsReceived = false
+    let ordersReceived = false
     const hasCache = accountId === _cacheAccountId && (_cachePositions.length > 0 || _cacheOrders.length > 0)
     if (!hasCache) setLoading(true)
 
@@ -168,8 +174,11 @@ export function usePositionsWs(accountId: string | null) {
 
           if (msg.dataType === 'snapshot') {
             rawPositions.current.clear()
-            for (const p of msg.data) rawPositions.current.set(posKey(p), p)
-            setPositions(msg.data.filter((p: any) => posSize(p.size) !== 0).map(mapPosition))
+            const snapshot = msg.data ?? []
+            for (const p of snapshot) rawPositions.current.set(posKey(p), p)
+            setPositions(snapshot.filter((p: any) => posSize(p.size) !== 0).map(mapPosition))
+            positionsReceived = true
+            if (ordersReceived) setSnapshotAccountId(accountId)
           } else {
             setPositions(prev => {
               const next = [...prev]
@@ -218,11 +227,14 @@ export function usePositionsWs(accountId: string | null) {
         if (msg.type === 'order') {
           if (msg.dataType === 'snapshot') {
             rawOrders.current.clear()
-            for (const o of msg.data) {
+            const snapshot = msg.data ?? []
+            for (const o of snapshot) {
               const key = o.orderId || o.orderLinkId
               if (key) rawOrders.current.set(key, o)
             }
-            setOrders(msg.data.filter((o: any) => !CLOSED_STATUSES.has(o.orderStatus)).map(mapOrder))
+            setOrders(snapshot.filter((o: any) => !CLOSED_STATUSES.has(o.orderStatus)).map(mapOrder))
+            ordersReceived = true
+            if (positionsReceived) setSnapshotAccountId(accountId)
             clearTimeout(loadingTimeout)
             setLoading(false)
           } else {
@@ -322,5 +334,6 @@ export function usePositionsWs(accountId: string | null) {
     setOrders(prev => prev.filter(o => o.orderId !== orderId && o.orderLinkId !== orderId))
   }, [])
 
-  return { positions, orders, executions, log, status, accountName, loading, reconnect, removeOrder, freeMargin, pairedClose }
+  return { positions, orders, executions, log, status, accountName, loading, reconnect, removeOrder, freeMargin, pairedClose,
+    snapshotAccountId: status === 'connected' && snapshotAccountId === accountId ? snapshotAccountId : null }
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 
 export type BookRow = [string, string] // [price, size]
 
-export function useOrderbook(symbol: string) {
+export function useOrderbook(symbol: string, enabled = true) {
   const [bids, setBids] = useState<BookRow[]>([])
   const [asks, setAsks] = useState<BookRow[]>([])
   const wsRef = useRef<WebSocket | null>(null)
@@ -20,6 +20,7 @@ export function useOrderbook(symbol: string) {
     setBids([])
     setAsks([])
 
+    if (!enabled) return
     const ws = new WebSocket('wss://stream.bybit.com/v5/public/spot')
     wsRef.current = ws
 
@@ -52,7 +53,7 @@ export function useOrderbook(symbol: string) {
       ws.onclose = null
       ws.close()
     }
-  }, [symbol, flush])
+  }, [symbol, flush, enabled])
 
   const spread = bids[0] && asks[0]
     ? (parseFloat(asks[0][0]) - parseFloat(bids[0][0])).toFixed(2)

@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { Play, Pause, Settings, Trash2, TrendingUp, Search, Shield, Layers, GitMerge, Send, Clock } from 'lucide-react';
+import { HedgeActivationDetails } from './HedgeActivationDetails'
+import { useState, type ReactNode } from 'react';
+import { Play, Pause, Settings, Trash2, TrendingUp, Search, Shield, Layers, GitMerge, Send, Clock, List } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { MyBot } from '../ui-types';
 import type { BotKind } from '../types';
@@ -18,14 +19,19 @@ type Props = {
   bot: MyBot;
   onToggle: (next: 'running' | 'paused') => void;
   onEdit:  () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
+  kindLabel?: string;
+  details?: ReactNode;
+  logExpanded?: boolean;
+  onToggleLog?: () => void;
+  controlledStatus?: boolean;
   onRequestApproval?: () => void;
 };
 
 /** Карточка бота пользователя — в секции «Мои боты» */
-export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval }: Props) {
+export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval, kindLabel, details, controlledStatus, logExpanded, onToggleLog }: Props) {
   const [optimisticRunning, setOptimisticRunning] = useState(bot.status === 'running');
-  const running = optimisticRunning;
+  const running = controlledStatus ? bot.status === 'running' : optimisticRunning;
 
   const km   = getBotKindMeta(bot.botKind)
   const Icon = bot.botKind ? KIND_ICONS[bot.botKind] : KIND_ICONS.signal
@@ -109,7 +115,7 @@ export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval }
                 className="rounded-[4px] px-1.5 py-px font-semibold"
                 style={{ background: km.iconBg, color: km.color, border: `1px solid ${km.border}`, fontSize: 10, lineHeight: '1.5' }}
               >
-                {km.label}
+                {kindLabel ?? km.label}
               </span>
               {bot.sourceAuthor && (
                 <>
@@ -196,19 +202,34 @@ export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval }
           <button
             type="button"
             onClick={onEdit}
+            aria-label="Настройки"
             className="flex h-[34px] w-[34px] items-center justify-center rounded-md border border-white/[.08] bg-white/[.04] text-slate-300 hover:bg-white/[.08]"
           >
             <Settings size={13} />
           </button>
-          <button
+          {onToggleLog && <button
             type="button"
+            title="Лог работы"
+            aria-label="Лог работы"
+            aria-expanded={logExpanded}
+            onClick={onToggleLog}
+            className={'flex h-[34px] w-[34px] items-center justify-center rounded-md border ' +
+              (logExpanded ? 'border-blue-400/30 bg-blue-400/15 text-blue-200' : 'border-white/[.08] bg-white/[.04] text-slate-300 hover:bg-white/[.08]')}
+          >
+            <List size={14} />
+          </button>}
+          {onDelete && <button
+            type="button"
+            aria-label="Удалить бота"
             onClick={() => { if (confirm(`Удалить бота «${bot.name}»?`)) onDelete(); }}
             className="flex h-[34px] w-[34px] items-center justify-center rounded-md border border-white/[.08] bg-white/[.04] text-rose-300 hover:bg-rose-400/[.12] hover:text-rose-200"
           >
             <Trash2 size={14} />
-          </button>
+          </button>}
         </div>
       </div>
+      {details}
+      {bot.botKind === 'hedge' && <HedgeActivationDetails botId={bot.id} />}
     </div>
   );
 }

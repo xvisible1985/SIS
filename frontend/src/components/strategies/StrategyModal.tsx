@@ -66,7 +66,13 @@ function defaultForm(): StrategyFormData {
   }
 }
 
-function strategyToForm(s: Strategy): StrategyFormData {
+type EditableStrategy = Strategy & Pick<StrategyFormData, 'strategy_type' | 'entry_order_type'>
+
+function isEditableStrategy(strategy: Strategy): strategy is EditableStrategy {
+  return strategy.strategy_type !== 'structure' && strategy.entry_order_type !== 'market'
+}
+
+function strategyToForm(s: EditableStrategy): StrategyFormData {
   return {
     account_id: s.account_id,
     symbol: s.symbol,
@@ -246,7 +252,12 @@ interface Props {
   liveSignal?: LiveSignalState
 }
 
-export function StrategyModal({ strategy, filledLevels: filledLevelsProp = 0, defaultAccountId, onClose, onSaved, liveSignal }: Props) {
+export function StrategyModal({ strategy, ...props }: Props) {
+  if (strategy && !isEditableStrategy(strategy)) return null
+  return <EditableStrategyModal {...props} strategy={strategy} />
+}
+
+function EditableStrategyModal({ strategy, filledLevels: filledLevelsProp = 0, defaultAccountId, onClose, onSaved, liveSignal }: Omit<Props, 'strategy'> & { strategy?: EditableStrategy }) {
   const [tab, setTab] = useState(0)
   const [form, setForm] = useState<StrategyFormData>(
     strategy ? strategyToForm(strategy) : { ...defaultForm(), account_id: defaultAccountId ?? '' }

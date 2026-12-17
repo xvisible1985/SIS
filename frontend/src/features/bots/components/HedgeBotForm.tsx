@@ -14,6 +14,7 @@ import type { Bot as BotType, CreateBotInput, StrategyConfig, MatrixLevel, Matri
 import { BOT_KIND_META } from '../botKindMeta';
 import { ResetStatsConfirmModal } from './ResetStatsConfirmModal';
 import { SettingsSyncConfirmModal } from './SettingsSyncConfirmModal';
+import { StockMetalsConsentField, stockMetalsConsentFields } from './StockMetalsConsentField';
 import { hasSyncableDiff } from '../syncableSettingsFields';
 import type { SignalConfig } from '../../../types';
 
@@ -38,7 +39,7 @@ type Props = {
   hideFilters?: boolean;
 };
 
-export type HedgeBotFormHandle = { trySubmit: () => Promise<CreateBotInput | null> };
+export type HedgeBotFormHandle = { settingsUnchanged: boolean; trySubmit: () => Promise<CreateBotInput | null> };
 
 type OuterTab = 'basic' | 'activation' | 'completion' | 'strategy';
 type StratTab = 'entry' | 'matrix' | 'params';
@@ -127,6 +128,8 @@ function defaultStratConfig(bot?: BotType): StrategyConfig {
   const s = bot?.strategyConfig ?? {};
   return {
     bot_kind:                'hedge',
+    auto_agree_bybit_stock_metals: s.auto_agree_bybit_stock_metals,
+    bybit_stock_metals_account_id: s.bybit_stock_metals_account_id,
     symbol:                  s.symbol                  ?? 'BTCUSDT',
     category:                s.category                ?? 'linear',
     direction:               s.direction               ?? 'both',
@@ -264,7 +267,8 @@ export const HedgeBotForm = forwardRef<HedgeBotFormHandle, Props>(function Hedge
   const [instrInfo,   setInstrInfo]   = useState<InstrumentConstraints | null>(null);
   const [minLotEnabled, setMinLotEnabled] = useState(false);
 
-  const { selectedAccountId } = useSelectedAccount();
+  const { selectedAccountId, selectedPaperId } = useSelectedAccount();
+  const stockMetalsConsent = stockMetalsConsentFields(config, selectedAccountId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [showIconPicker, setShowIconPicker] = useState(false);
   // Defaults to "bybit" until resolved — see BotForm.tsx's identical pattern.
@@ -283,7 +287,7 @@ export const HedgeBotForm = forwardRef<HedgeBotFormHandle, Props>(function Hedge
   }, [selectedAccountId]);
 
   useEffect(() => {
-    const fn = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const fn = (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && onClose();
     window.addEventListener('keydown', fn);
     return () => window.removeEventListener('keydown', fn);
   }, [onClose]);
@@ -484,6 +488,7 @@ export const HedgeBotForm = forwardRef<HedgeBotFormHandle, Props>(function Hedge
       symbolBlacklist: blacklist,
       strategyConfig: {
         ...config,
+        ...stockMetalsConsent,
         bot_kind:      'hedge',
         strategy_type: config.strategy_type ?? 'matrix',
         // grid_levels/grid_step_pct are matrix-only derived values — harmless no-ops for
@@ -554,7 +559,23 @@ export const HedgeBotForm = forwardRef<HedgeBotFormHandle, Props>(function Hedge
     }
   };
 
+  const settingsKey = JSON.stringify({ ...buildPayload(), avatarUrl: undefined });
+  const initialSettings = useRef(settingsKey);
   const handleSubmit = async () => {
+    if (!embedded && bot &&
+        avatarUrl !== (bot.avatarUrl ?? '') && settingsKey === initialSettings.current) {
+      setSubmitting(true);
+      setSubmitError(null);
+      try {
+        await onSubmit({ name: bot.name, avatarUrl });
+        onClose();
+      } catch (error) {
+        setSubmitError(error instanceof Error ? error.message : 'Не удалось сохранить иконку');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     // Мультибот owns name itself (Основное tab hidden when embedded, see outerTabs below)
     // and overwrites it in the merged payload — this form's own copy never gets edited.
     if (!embedded && !name.trim()) { resolveEmbedded(null); return; }
@@ -584,6 +605,7 @@ export const HedgeBotForm = forwardRef<HedgeBotFormHandle, Props>(function Hedge
   };
 
   useImperativeHandle(ref, () => ({
+    settingsUnchanged: settingsKey === initialSettings.current,
     trySubmit: () => new Promise<CreateBotInput | null>(resolve => {
       pendingResolveRef.current = resolve;
       void handleSubmit();
@@ -950,6 +972,16 @@ export const HedgeBotForm = forwardRef<HedgeBotFormHandle, Props>(function Hedge
 
               {/* ── Секция: Активация ── */}
               <SectionHeader icon="▶" color="amber">Активация хеджа</SectionHeader>
+              {accountExchange === 'bybit' && !selectedPaperId && (
+                <StockMetalsConsentField
+                  accountId={selectedAccountId}
+                  enabled={stockMetalsConsent.auto_agree_bybit_stock_metals}
+                  onChange={enabled => patch({
+                    auto_agree_bybit_stock_metals: enabled,
+                    bybit_stock_metals_account_id: enabled ? selectedAccountId : undefined,
+                  })}
+                />
+              )}
 
               {/* Принудительная активация */}
               <div className="rounded-lg border border-amber-500/20 bg-amber-950/[.12] p-3 space-y-2">

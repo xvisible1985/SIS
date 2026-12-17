@@ -10,6 +10,10 @@ type Credentials struct {
 }
 
 type OrderRequest struct {
+	StopLoss         string `json:"stopLoss,omitempty"`
+	SLTriggerBy      string `json:"slTriggerBy,omitempty"`
+	TPSLMode         string `json:"tpslMode,omitempty"`
+	SLOrderType      string `json:"slOrderType,omitempty"`
 	Symbol           string `json:"symbol"`
 	Category         string `json:"category"`
 	Side             string `json:"side"`
@@ -117,6 +121,8 @@ type OrderResult struct {
 }
 
 type Position struct {
+	StopLoss      string `json:"stopLoss,omitempty"`
+	TakeProfit    string `json:"takeProfit,omitempty"`
 	Symbol        string `json:"symbol"`
 	Side          string `json:"side"`
 	Size          string `json:"size"`
@@ -150,8 +156,8 @@ type Order struct {
 
 type ClosedPnl struct {
 	Symbol        string `json:"symbol"`
-	OrderId       string `json:"orderId"`      // closing order ID — for exact match with tpOrderID/slOrderID
-	OrderLinkId   string `json:"orderLinkId"`  // our custom link ID
+	OrderId       string `json:"orderId"`     // closing order ID — for exact match with tpOrderID/slOrderID
+	OrderLinkId   string `json:"orderLinkId"` // our custom link ID
 	Side          string `json:"side"`
 	Qty           string `json:"qty"`
 	AvgEntryPrice string `json:"avgEntryPrice"`

@@ -76,14 +76,15 @@ type listBotsResp struct {
 }
 
 type scanHit struct {
-	Symbol          string  `json:"symbol"`
-	SignalState     string  `json:"signal_state"`
-	Direction       string  `json:"direction"`
-	AlreadyOpen     bool    `json:"already_open"`
-	DirBlocked      bool    `json:"dir_blocked"`
-	SignalValue     float64 `json:"signal_value"`      // raw indicator value (e.g. RSI=14.2)
-	Strength        float64 `json:"strength"`          // sort key: higher = stronger signal
-	TTLRemainingSec float64 `json:"ttl_remaining_sec"` // -1 = no TTL; ≥0 = seconds left
+	StructureLevels *structureScanLevels `json:"structure_levels,omitempty"`
+	Symbol          string               `json:"symbol"`
+	SignalState     string               `json:"signal_state"`
+	Direction       string               `json:"direction"`
+	AlreadyOpen     bool                 `json:"already_open"`
+	DirBlocked      bool                 `json:"dir_blocked"`
+	SignalValue     float64              `json:"signal_value"`      // raw indicator value (e.g. RSI=14.2)
+	Strength        float64              `json:"strength"`          // sort key: higher = stronger signal
+	TTLRemainingSec float64              `json:"ttl_remaining_sec"` // -1 = no TTL; ≥0 = seconds left
 }
 
 // в"Ђв"Ђ Helpers в"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђв"Ђ
@@ -96,7 +97,8 @@ const botCols = `b.id, b.name, b.description, b.full_description, b.avatar_url, 
 	b.symbol_whitelist, b.symbol_blacklist,
 	b.triggers, b.strategy_config, b.deploy_count, b.created_at,
 	b.max_strategies, b.max_margin_usdt,
-	(SELECT COUNT(*) FROM strategies s WHERE s.bot_id = b.id AND s.status = 'active') AS active_strategies_count,
+	((SELECT COUNT(*) FROM strategies s WHERE s.bot_id = b.id AND s.status = 'active') +
+	 (SELECT COUNT(*) FROM bot_structure_trades st WHERE st.bot_id=b.id AND st.state IN ('queued','submitting','live'))) AS active_strategies_count,
 	b.account_id, b.auto_mode, b.max_long_strategies, b.max_short_strategies, b.max_sym_consecutive_runs,
 	b.ignore_coin_filter,
 	b.active_seconds_acc, b.active_since, b.approval_status,
@@ -291,6 +293,11 @@ func (s *Server) CreateBot(w http.ResponseWriter, r *http.Request) {
 	// enforcement point. strategyConfig is a free-form JSON blob (see botCfgJSON), so
 	// decode just enough of it to read strategy_type.
 	var newCfgCheck botCfgJSON
+	_ = json.Unmarshal(req.StrategyConfig, &newCfgCheck)
+	if err := newCfgCheck.validateStructureSignal(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if json.Unmarshal(req.StrategyConfig, &newCfgCheck) == nil &&
 		newCfgCheck.StrategyType == "als" && !s.isAdmin(ctx, callerID) {
 		writeError(w, http.StatusForbidden, "тип стратегии ALS доступен только администраторам")
@@ -548,6 +555,10 @@ func (s *Server) PatchBot(w http.ResponseWriter, r *http.Request) {
 	var haveBotCfgDiff bool
 	if rawCfg, changingCfg := body["strategyConfig"]; changingCfg && !isOfficial {
 		if json.Unmarshal(rawCfg, &newBotCfg) == nil {
+			if err := newBotCfg.validateStructureSignal(); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			// ALS is admin-only (see CreateBot's comment) — blocks both switching a bot
 			// into ALS and editing other fields of a bot that's already ALS, so a non-admin
 			// can never hold an active ALS config regardless of how it got there.
@@ -886,6 +897,10 @@ func (s *Server) syncBotStrategies(ctx context.Context, botID string, structural
 		return
 	}
 
+	if _, ok := cfg.structureSignal(); ok {
+		return
+	}
+
 	// Apply defaults (same as createBotStrategy)
 	tpMode := cfg.TPMode
 	if tpMode == "" {
@@ -1122,7 +1137,7 @@ func (s *Server) DeployBot(w http.ResponseWriter, r *http.Request) {
 	var newID string
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO bots (owner_id, source_bot_id, is_fork, name, description, full_description, triggers, strategy_config, account_id)
-		VALUES ($1, $2, true, $3, $4, $5, $6, $7, $8)
+		VALUES ($1, $2, true, $3, $4, $5, $6, ($7::jsonb - 'auto_agree_bybit_stock_metals' - 'bybit_stock_metals_account_id'), $8)
 		RETURNING id`,
 		callerID, sourceID, name, desc, fullDesc, triggers, stratCfg, req.AccountID,
 	).Scan(&newID); err != nil {
@@ -1156,7 +1171,7 @@ func (s *Server) DeployBot(w http.ResponseWriter, r *http.Request) {
 		var pairedNewID string
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO bots (owner_id, source_bot_id, is_fork, name, description, full_description, triggers, strategy_config, account_id)
-			VALUES ($1, $2, true, $3, $4, $5, $6, $7, $8)
+			VALUES ($1, $2, true, $3, $4, $5, $6, ($7::jsonb - 'auto_agree_bybit_stock_metals' - 'bybit_stock_metals_account_id'), $8)
 			RETURNING id`,
 			callerID, *pairedSourceID, pName, pDesc, pFullDesc, pTriggers, pStratCfg, req.AccountID,
 		).Scan(&pairedNewID); err != nil {
@@ -1260,19 +1275,36 @@ func (s *Server) StartBot(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Fetch bot kind, symbol, and override flag to check coin filter.
-	var botKind, symbol string
+	var botKind, symbol, exchange string
+	var strategyConfig []byte
+	var paired bool
 	var ignoreCoinFilter bool
 	err := s.pool.QueryRow(ctx,
 		`SELECT COALESCE(strategy_config->>'bot_kind', ''),
 		        COALESCE(strategy_config->>'symbol', ''),
-		        COALESCE(ignore_coin_filter, false)
+		        COALESCE(ignore_coin_filter, false), strategy_config, paired_bot_id IS NOT NULL,
+		        COALESCE((SELECT exchange FROM exchange_accounts WHERE id=bots.account_id AND owner_id=bots.owner_id),'')
 		 FROM bots WHERE id = $1 AND owner_id = $2`,
 		botID, callerID,
-	).Scan(&botKind, &symbol, &ignoreCoinFilter)
+	).Scan(&botKind, &symbol, &ignoreCoinFilter, &strategyConfig, &paired, &exchange)
 	if err != nil {
 		// bot not found — let setBotStatus return 404
 		s.setBotStatus(w, r, "active")
 		return
+	}
+
+	var startConfig botCfgJSON
+	if json.Unmarshal(strategyConfig, &startConfig) == nil {
+		if _, ok := startConfig.structureSignal(); ok {
+			if err := startConfig.validateStructureSignal(); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if paired || exchange != "bybit" {
+				writeError(w, http.StatusConflict, structureTradingUnavailable)
+				return
+			}
+		}
 	}
 
 	// For signal bots without the override, check the global blacklist.
@@ -1894,10 +1926,28 @@ func (s *Server) ScanBot(w http.ResponseWriter, r *http.Request) {
 	// resolveBotSignalConfigs's doc comment for the live incident this fixes).
 	sigCfgs := s.resolveBotSignalConfigs(ctx, cfg.ActivationSignals)
 
+	structureCfg, structureScan := cfg.structureSignal()
+	structureTradeSupported := false
+	if structureScan {
+		if err := cfg.validateStructureSignal(); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	if structureScan && accountIDPtr != nil && exchangeName == "bybit" {
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (
+		  SELECT 1 FROM bots b JOIN exchange_accounts a ON a.id=b.account_id AND a.owner_id=b.owner_id
+		  WHERE b.id=$1 AND b.paired_bot_id IS NULL)`, botID).Scan(&structureTradeSupported); err != nil {
+			writeError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+
 	allSymbols := s.botSymbolsForExchange(ctx, exchangeName)
 	delistSymbols := s.GetDelistingSymbols()
 	symbols := resolveSymbolList(whitelist, blacklist, delistSymbols, allSymbols)
-	if len(symbols) == 0 {
+	if !structureScan && len(symbols) == 0 {
 		symbols = allSymbols
 	}
 
@@ -1915,6 +1965,17 @@ func (s *Server) ScanBot(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		openRows.Close()
+	}
+
+	if structureTradeSupported {
+		accountOpened, err := s.loadOpenDirections(ctx, *accountIDPtr)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		for key := range accountOpened {
+			opened[openKey{key.sym, "short"}] = true
+		}
 	}
 
 	// Scan symbols concurrently
@@ -1938,6 +1999,19 @@ func (s *Server) ScanBot(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			default:
+			}
+			if structureScan {
+				levels, _, ok := s.structureSignalLevels(ctx, exchangeName, sym, structureCfg)
+				if ok {
+					mu.Lock()
+					hits = append(hits, scanHit{
+						Symbol: sym, Direction: "short", SignalState: string(signal.Sell),
+						AlreadyOpen: opened[openKey{sym, "short"}], DirBlocked: !structureTradeSupported,
+						TTLRemainingSec: -1, StructureLevels: &levels,
+					})
+					mu.Unlock()
+				}
+				return
 			}
 			st := s.signalEngine.ForExchange(exchangeName).ComputeMultiTFState(sym, sigCfgs)
 			if st == signal.Neutral {
@@ -2042,12 +2116,19 @@ func (s *Server) ScanBot(w http.ResponseWriter, r *http.Request) {
 		sigNames[i] = a.Name
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	response := map[string]interface{}{
 		"results":            hits,
 		"scanned":            len(symbols),
 		"activation_signals": sigNames,
 		"preview":            cfg,
-	})
+	}
+	if structureScan {
+		response["structure_trade_supported"] = structureTradeSupported
+		if !structureTradeSupported {
+			response["structure_trade_reason"] = structureTradingUnavailable
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // POST /bots/{id}/trigger вЂ" manually trigger strategy creation for a specific symbol.
@@ -2087,6 +2168,37 @@ func (s *Server) TriggerBot(w http.ResponseWriter, r *http.Request) {
 	var cfg botCfgJSON
 	if err := json.Unmarshal(stratCfgBytes, &cfg); err != nil {
 		writeError(w, http.StatusInternalServerError, "invalid bot config")
+		return
+	}
+
+	if _, ok := cfg.structureSignal(); ok {
+		if req.Direction != "short" {
+			writeError(w, http.StatusBadRequest, "по этому сигналу доступен только шорт")
+			return
+		}
+		exchange, err := s.loadAccountExchangeName(ctx, b.accountID)
+		if err != nil || exchange != "bybit" {
+			writeError(w, http.StatusConflict, structureTradingUnavailable)
+			return
+		}
+		b.exchange = exchange
+		symbol := strings.ToUpper(strings.TrimSpace(req.Symbol))
+		allowed := false
+		for _, candidate := range resolveSymbolList(b.whitelist, b.blacklist, s.GetDelistingSymbols(), s.botSymbolsForExchange(ctx, exchange)) {
+			if candidate == symbol {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			writeError(w, http.StatusBadRequest, "монета вне списка разрешённых для бота")
+			return
+		}
+		if err := s.prepareStructureTrade(ctx, b, cfg, symbol, true); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{"ok": true, "status": "queued"})
 		return
 	}
 

@@ -48,6 +48,7 @@ export interface MergedEvent {
   kind:   'log' | 'level'
   log?:   LVEvent
   level?: LVLevel
+  markerText?: string
   label:  string   // display text, e.g. "▲ L3 0.4225 · 47 USDT" or "TP placed"
 }
 

@@ -1,3 +1,4 @@
+import { STRUCTURE_BREAK_SHORT_ID } from '../../indicators/signals';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { apiClient } from '../../../api/client';
@@ -14,6 +15,12 @@ type ScanHit = {
   signal_value?: number;
   strength?: number;
   ttl_remaining_sec?: number; // -1 = no TTL; ≥0 = seconds left
+  structure_levels?: {
+    signal_candle_time: number;
+    reference_price: number;
+    stop_price: number;
+    estimated_tp: number;
+  };
 };
 
 type PreviewCfg = {
@@ -42,6 +49,8 @@ type RegularScanResp = {
   scanned: number;
   activation_signals: string[];
   preview: PreviewCfg;
+  structure_trade_supported?: boolean;
+  structure_trade_reason?: string;
 };
 
 // ── Hedge scan types ────────────────────────────────────────────────────────
@@ -81,6 +90,7 @@ type Props = {
 // ── Component ───────────────────────────────────────────────────────────────
 
 export function BotScanModal({ bot, onClose }: Props) {
+  const structureEntry = bot.strategyConfig?.activation_signals?.some(signal => signal.name === STRUCTURE_BREAK_SHORT_ID) ?? false;
   const [data, setData]       = useState<ScanResp | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError]     = useState<string | null>(null);
@@ -150,7 +160,8 @@ export function BotScanModal({ bot, onClose }: Props) {
   const maxStrat    = bot.maxStrategies ?? 0;
   const limitReached = maxStrat > 0 && activeCount >= maxStrat;
 
-  const actionableHits = regularData
+  const tradeAvailable = !structureEntry || regularData?.structure_trade_supported === true;
+  const actionableHits = regularData && tradeAvailable
     ? regularData.results.filter(h => !h.dir_blocked && !h.already_open && !triggered.has(`${h.symbol}:${h.direction}`))
     : [];
   const availableSlots = maxStrat > 0 ? Math.max(0, maxStrat - activeCount) : actionableHits.length;
@@ -165,7 +176,7 @@ export function BotScanModal({ bot, onClose }: Props) {
   const readyCount     = hedgeData?.positions.filter(p => p.status === 'ready').length ?? 0;
   const monitoringCount = hedgeData?.positions.filter(p => p.status === 'monitoring').length ?? 0;
 
-  const modalWidth = isHedgeMode ? 560 : 480;
+  const modalWidth = isHedgeMode || structureEntry ? 560 : 480;
 
   return (
     <div
@@ -238,9 +249,17 @@ export function BotScanModal({ bot, onClose }: Props) {
           <span className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold shrink-0">Сигналы</span>
           {regularData.activation_signals.map(s => (
             <span key={s} className="font-mono text-[10px] font-semibold text-[#a78bfa] bg-[#5b3aed]/[.15] border border-[#7c3aed]/30 rounded px-1.5 py-px">
-              {s}
+              {s === STRUCTURE_BREAK_SHORT_ID ? 'Слом восходящей структуры' : s}
             </span>
           ))}
+        </div>
+      )}
+
+      {structureEntry && regularData && (
+        <div className="shrink-0 border-b border-white/[.08] px-4 py-2 text-[11px] text-slate-400">
+          {tradeAvailable
+            ? 'Bybit · рыночный шорт с биржевым стопом. Тейк-профит на 1R выставляется после исполнения.'
+            : regularData.structure_trade_reason || 'Для этого аккаунта доступно только сканирование.'}
         </div>
       )}
 
@@ -355,6 +374,16 @@ export function BotScanModal({ bot, onClose }: Props) {
                             <span className="text-slate-600">USDT</span>
                           </span>
                         </div>
+                        {hit.structure_levels && (
+                          <div className="mt-1.5 space-y-0.5 whitespace-nowrap text-[10px] font-normal text-slate-400">
+                            <div>Цена сигнала {hit.structure_levels.reference_price}</div>
+                            <div>Стоп {hit.structure_levels.stop_price}</div>
+                            <div>Тейк 1R предварительно {hit.structure_levels.estimated_tp}</div>
+                            <div className="text-slate-500">
+                              Свеча {new Date(hit.structure_levels.signal_candle_time).toLocaleString('ru-RU')}
+                            </div>
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2">
                         <span className={hit.signal_state === 'buy' ? 'text-emerald-400' : 'text-rose-400'}>
@@ -384,7 +413,7 @@ export function BotScanModal({ bot, onClose }: Props) {
                       </td>
                       <td className="px-3 py-2">
                         {isBlocked
-                          ? <span className="text-slate-600 text-[10px]">не то направление</span>
+                          ? <span className="text-slate-600 text-[10px]">{structureEntry ? 'Вход недоступен' : 'не то направление'}</span>
                           : isDone
                             ? <span className="text-emerald-400">✓ запущено</span>
                             : hit.already_open
@@ -395,7 +424,7 @@ export function BotScanModal({ bot, onClose }: Props) {
                         }
                       </td>
                       <td className="px-3 py-2 text-right">
-                        {!isBlocked && !isDone && !hit.already_open && (
+                        {tradeAvailable && !isBlocked && !isDone && !hit.already_open && (
                           isConfirming ? (
                             <button
                               type="button"
@@ -428,7 +457,7 @@ export function BotScanModal({ bot, onClose }: Props) {
       </div>
 
       {/* Regular mode: Confirmation panel */}
-      {!isHedgeMode && confirm && cfg && (
+      {!isHedgeMode && tradeAvailable && confirm && (structureEntry || cfg) && (
         <div className="shrink-0 border-t" style={{ borderColor: '#3a3a5c', background: '#202035' }}>
           <div className="px-4 py-2 border-b text-[10px] font-semibold text-slate-400 uppercase tracking-wider" style={{ borderColor: '#2e2e48' }}>
             Подтверждение · {confirm.symbol} {confirm.direction.toUpperCase()}
@@ -448,25 +477,31 @@ export function BotScanModal({ bot, onClose }: Props) {
                 {confirm.direction.toUpperCase()}
               </span>
             </div>
-            <div className="grid grid-cols-3 gap-x-4 gap-y-1 mb-3 font-mono text-[10px]">
-              <KV k="тип" v={cfg.strategy_type ?? 'grid'} />
-              <KV k="плечо" v={`×${cfg.leverage ?? 1}`} />
-              <KV k="маржа" v={cfg.margin_type ?? 'isolated'} />
-              <KV k="лот USDT" v={String(cfg.grid_size_usdt ?? 100)} />
-              <KV k="уровней" v={String(cfg.grid_levels ?? '—')} />
-              <KV k="шаг %" v={String(cfg.grid_step_pct ?? '—')} />
-              <KV k="TP %" v={`${cfg.tp_pct ?? '—'} (${cfg.tp_mode ?? '—'})`} />
-              <KV k="SL %" v={`${cfg.sl_pct ?? '—'} (${cfg.sl_type ?? '—'})`} />
-              {(cfg.grid_active ?? 0) > 0 && (
-                <KV k="акт. ордеров" v={String(cfg.grid_active)} />
-              )}
-              {(cfg.max_stop_active ?? 0) > 0 && (
-                <KV k="усл. стопов" v={String(cfg.max_stop_active)} />
-              )}
-              {cfg.trailing_stop_enabled && (
-                <KV k="трейлинг" v={`${cfg.trailing_activation_pct}% / ${cfg.trailing_callback_pct}%`} />
-              )}
-            </div>
+            {structureEntry ? (
+              <p className="mb-3 text-[11px] text-slate-400">
+                Будет отправлен рыночный ордер в шорт с биржевым стопом. Тейк-профит на 1R рассчитывается от фактической цены входа.
+              </p>
+            ) : cfg && (
+              <div className="grid grid-cols-3 gap-x-4 gap-y-1 mb-3 font-mono text-[10px]">
+                <KV k="тип" v={cfg.strategy_type ?? 'grid'} />
+                <KV k="плечо" v={`×${cfg.leverage ?? 1}`} />
+                <KV k="маржа" v={cfg.margin_type ?? 'isolated'} />
+                <KV k="лот USDT" v={String(cfg.grid_size_usdt ?? 100)} />
+                <KV k="уровней" v={String(cfg.grid_levels ?? '—')} />
+                <KV k="шаг %" v={String(cfg.grid_step_pct ?? '—')} />
+                <KV k="TP %" v={`${cfg.tp_pct ?? '—'} (${cfg.tp_mode ?? '—'})`} />
+                <KV k="SL %" v={`${cfg.sl_pct ?? '—'} (${cfg.sl_type ?? '—'})`} />
+                {(cfg.grid_active ?? 0) > 0 && (
+                  <KV k="акт. ордеров" v={String(cfg.grid_active)} />
+                )}
+                {(cfg.max_stop_active ?? 0) > 0 && (
+                  <KV k="усл. стопов" v={String(cfg.max_stop_active)} />
+                )}
+                {cfg.trailing_stop_enabled && (
+                  <KV k="трейлинг" v={`${cfg.trailing_activation_pct}% / ${cfg.trailing_callback_pct}%`} />
+                )}
+              </div>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"

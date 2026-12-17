@@ -5,9 +5,10 @@ interface Props {
   asks: BookRow[]
   spread: string | null
   symbol: string
+  unavailable?: boolean
 }
 
-export function Orderbook({ bids, asks, spread, symbol }: Props) {
+export function Orderbook({ bids, asks, spread, symbol, unavailable }: Props) {
   const maxBid = Math.max(...bids.map(([, s]) => parseFloat(s)), 1)
   const maxAsk = Math.max(...asks.map(([, s]) => parseFloat(s)), 1)
 
@@ -39,7 +40,7 @@ export function Orderbook({ bids, asks, spread, symbol }: Props) {
                 <span className="relative text-[11px] md:text-[10px] font-mono text-gray-500 dark:text-gray-400 z-10">{parseFloat(size).toFixed(3)}</span>
               </div>
             ))}
-            {!bids.length && <div className="text-center text-gray-400 dark:text-gray-500 text-[10px] py-4">Загрузка...</div>}
+            {!bids.length && <div className="text-center text-gray-400 dark:text-gray-500 text-[10px] py-4">{unavailable ? 'Нет данных' : 'Загрузка...'}</div>}
           </div>
         </div>
         <div className="flex-1 flex flex-col overflow-hidden">
@@ -58,7 +59,7 @@ export function Orderbook({ bids, asks, spread, symbol }: Props) {
                 <span className="relative text-[11px] md:text-[10px] font-mono text-gray-500 dark:text-gray-400 z-10">{parseFloat(size).toFixed(3)}</span>
               </div>
             ))}
-            {!asks.length && <div className="text-center text-gray-400 dark:text-gray-500 text-[10px] py-4">Загрузка...</div>}
+            {!asks.length && <div className="text-center text-gray-400 dark:text-gray-500 text-[10px] py-4">{unavailable ? 'Нет данных' : 'Загрузка...'}</div>}
           </div>
         </div>
       </div>

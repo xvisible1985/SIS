@@ -70,6 +70,7 @@ export function Sidebar({
   pickerAccounts = [],
   selectedAccountId,
   equity,
+  equityPending = false,
   serverUnavailable = false,
   pnl24h,
   has24hData = false,
@@ -85,10 +86,10 @@ export function Sidebar({
   onLogout,
 }: SidebarProps) {
   const [pickerOpen, setPickerOpen] = useState(false)
-  const canPick = pickerAccounts.length > 1
+  const canPick = pickerAccounts.length > 1 || (pickerAccounts.length === 1 && pickerAccounts[0].id !== selectedAccountId)
 
   return (
-    <aside className="flex h-full w-[256px] flex-col gap-3.5 bg-[#0c1018] p-[18px_14px] font-sans text-slate-200">
+    <aside className="flex h-full w-[256px] flex-col gap-3.5 overflow-y-auto bg-[#0c1018] p-[18px_14px] font-sans text-slate-200">
       {/* brand */}
       <div className="flex items-end gap-2.5 px-1.5 py-0.5">
         <div className="rounded-[12px] border border-white/[.12] bg-white/[.04] p-[4px]">
@@ -106,7 +107,7 @@ export function Sidebar({
 
       {noActiveAccounts ? (
         /* no-accounts CTA */
-        <div className="relative overflow-hidden rounded-[14px] border border-amber-400/20 bg-[linear-gradient(135deg,#1d1a0e_0%,#1a1608_60%,#231d0a_100%)] shadow-[0_8px_24px_-12px_rgba(247,166,0,.2)]">
+        <div className="relative shrink-0 overflow-hidden rounded-[14px] border border-amber-400/20 bg-[linear-gradient(135deg,#1d1a0e_0%,#1a1608_60%,#231d0a_100%)] shadow-[0_8px_24px_-12px_rgba(247,166,0,.2)]">
           <div className="pointer-events-none absolute -right-6 -top-8 h-32 w-32 rounded-full bg-[radial-gradient(circle,rgba(247,166,0,.15),transparent_65%)] blur-lg" />
           <div className="relative px-4 py-4 flex flex-col gap-2">
             <div className="flex items-center gap-2">
@@ -125,7 +126,7 @@ export function Sidebar({
         </div>
       ) : (
         /* account + equity card */
-        <div className="relative overflow-hidden rounded-[14px] border border-[#7b8cff]/20 bg-[linear-gradient(135deg,#1d2540_0%,#1a1f37_60%,#2a1d3d_100%)] shadow-[0_12px_28px_-16px_rgba(91,140,255,.35)]">
+        <div className="relative shrink-0 overflow-hidden rounded-[14px] border border-[#7b8cff]/20 bg-[linear-gradient(135deg,#1d2540_0%,#1a1f37_60%,#2a1d3d_100%)] shadow-[0_12px_28px_-16px_rgba(91,140,255,.35)]">
           <div className="pointer-events-none absolute -right-7 -top-10 h-40 w-40 rounded-full bg-[radial-gradient(circle,rgba(123,91,255,.35),transparent_65%)] blur-lg" />
 
           {/* account selector */}
@@ -172,7 +173,7 @@ export function Sidebar({
 
           {/* account picker dropdown */}
           {pickerOpen && canPick && (
-            <div className="border-b border-white/[.06] py-1">
+            <div className="max-h-[min(40dvh,16rem)] overflow-y-auto border-b border-white/[.06] py-1">
               {pickerAccounts.map(acc => {
                 const isSelected = acc.id === selectedAccountId
                 return (
@@ -189,7 +190,7 @@ export function Sidebar({
                     <ExchangeBadge exchange={acc.exchange} size={24} />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[12px] font-semibold leading-none">{acc.name}</div>
-                      <div className="mt-0.5 text-[10px] text-slate-500 capitalize">{acc.exchange}</div>
+                      <div className="mt-0.5 text-[10px] text-slate-500 capitalize">{acc.exchange}{acc.virtual ? " · Виртуальный" : ""}</div>
                     </div>
                     {isSelected && (
                       <span className="h-1.5 w-1.5 rounded-full bg-[#4a7dff] shrink-0" />
@@ -204,7 +205,7 @@ export function Sidebar({
           <div className="relative px-3.5 py-3">
             <div className="flex items-center justify-between">
               <div className="text-[10px] font-semibold uppercase tracking-[1.4px] text-slate-400">
-                Equity
+                Equity{equityPending ? ' · обновляется' : ''}
               </div>
               <button
                 type="button"
@@ -224,11 +225,11 @@ export function Sidebar({
             ) : (
             <>
             <div className="mt-1 flex items-baseline gap-1.5 text-[26px] font-bold tracking-[-0.6px] text-white">
-              ${equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {equity == null ? '—' : '$' + equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               <span className="text-xs font-medium text-slate-400">USDT</span>
             </div>
 
-            <div className="mt-1.5 flex items-center gap-1.5">
+            <div className={equityPending ? 'hidden' : 'mt-1.5 flex items-center gap-1.5'}>
               <span
                 className={
                   'inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 pr-2 text-[11px] font-semibold ' +

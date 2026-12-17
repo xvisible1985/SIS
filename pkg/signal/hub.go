@@ -164,6 +164,53 @@ func (h *KlineHub) SnapshotOrFetch(symbol, interval string) []Candle {
 	return candles
 }
 
+// ClosedSnapshotOrFetch returns a snapshot ending at the latest closed candle.
+// Incomplete and stale buffers are refreshed without using a forming candle.
+func (h *KlineHub) ClosedSnapshotOrFetch(symbol, interval string) []Candle {
+	interval = StructureBreakTimeframe(Config{Params: map[string]any{"tf": interval}})
+	if interval == "" {
+		return nil
+	}
+	if snapshot := currentClosedSnapshot(h.Snapshot(symbol, interval), interval, time.Now()); snapshot != nil {
+		return snapshot
+	}
+
+	history, err := h.fetchHistory(symbol, interval)
+	if err != nil {
+		return nil
+	}
+	now := time.Now()
+	closed := currentClosedSnapshot(history, interval, now)
+	if closed == nil {
+		return nil
+	}
+
+	key := h.key(symbol, interval)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cached := currentClosedSnapshot(h.buffers[key], interval, now); cached != nil {
+		return append([]Candle(nil), cached...)
+	}
+	h.buffers[key] = history
+	return append([]Candle(nil), closed...)
+}
+
+func currentClosedSnapshot(candles []Candle, interval string, now time.Time) []Candle {
+	for len(candles) > 0 {
+		last := candles[len(candles)-1]
+		closedAt := nextBinanceOpen(time.UnixMilli(last.Time).UTC(), interval)
+		if last.Unconfirmed || now.Before(closedAt) {
+			candles = candles[:len(candles)-1]
+			continue
+		}
+		if len(candles) < 2 || closedAt.IsZero() || !now.Before(nextBinanceOpen(closedAt, interval)) {
+			return nil
+		}
+		return candles
+	}
+	return nil
+}
+
 // ── prefetch + connect ────────────────────────────────────────────────────
 
 func (h *KlineHub) prefetchAndConnect(symbol, interval, bybitIv, topic, key string) {
@@ -375,6 +422,7 @@ func (h *KlineHub) handleMessage(data []byte) {
 }
 
 func (h *KlineHub) storeCandle(key string, c Candle, confirmed bool) {
+	c.Unconfirmed = !confirmed
 	h.mu.Lock()
 	buf := h.buffers[key]
 	if len(buf) > 0 && buf[len(buf)-1].Time >= c.Time {
@@ -546,6 +594,7 @@ func (h *KlineHub) refillBinanceHistory(key, symbol, interval string) {
 // ── REST history prefetch ─────────────────────────────────────────────────
 
 func FetchKlineHistory(symbol, bybitInterval string, limit int) ([]Candle, error) {
+	requestedAt := time.Now()
 	url := fmt.Sprintf("%s?category=linear&symbol=%s&interval=%s&limit=%d",
 		bybitKlineREST, symbol, bybitInterval, limit)
 
@@ -578,13 +627,15 @@ func FetchKlineHistory(symbol, bybitInterval string, limit int) ([]Candle, error
 			continue
 		}
 		ts, _ := strconv.ParseInt(row[0], 10, 64)
+		closedAt := nextBinanceOpen(time.UnixMilli(ts).UTC(), bybitInterval)
 		candles = append(candles, Candle{
-			Time:   ts,
-			Open:   parseF(row[1]),
-			High:   parseF(row[2]),
-			Low:    parseF(row[3]),
-			Close:  parseF(row[4]),
-			Volume: parseF(row[5]),
+			Unconfirmed: requestedAt.Before(closedAt),
+			Time:        ts,
+			Open:        parseF(row[1]),
+			High:        parseF(row[2]),
+			Low:         parseF(row[3]),
+			Close:       parseF(row[4]),
+			Volume:      parseF(row[5]),
 		})
 	}
 	return candles, nil

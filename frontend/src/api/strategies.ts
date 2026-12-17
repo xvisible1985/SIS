@@ -31,8 +31,12 @@ export async function deleteStrategy(id: string): Promise<void> {
   await apiClient.delete(`/strategies/${id}`)
 }
 
-export async function getStrategyState(id: string): Promise<StrategyState> {
-  const res = await apiClient.get<StrategyState>(`/strategies/${id}/state`)
+export async function requestStructureClose(id: string): Promise<void> {
+  await apiClient.post(`/strategies/${encodeURIComponent(id)}/close`)
+}
+
+export async function getStrategyState(id: string, signal?: AbortSignal): Promise<StrategyState> {
+  const res = await apiClient.get<StrategyState>(`/strategies/${id}/state`, { signal })
   return res.data
 }
 
@@ -117,9 +121,9 @@ export async function getInstrumentConstraints(symbol: string, category = 'linea
   return res.data
 }
 
-export async function getHedgeSession(strategyId: string): Promise<HedgeSession | null> {
+export async function getHedgeSession(strategyId: string, mainId?: string): Promise<HedgeSession | null> {
   try {
-    const res = await apiClient.get<HedgeSession>(`/strategies/${strategyId}/hedge-session`)
+    const res = await apiClient.get<HedgeSession>(`/strategies/${strategyId}/hedge-session`, { params: { main_id: mainId } })
     return res.data
   } catch {
     return null

@@ -1,9 +1,12 @@
-import { useEffect } from 'react'
-import { TrendingUp, Search, Shield, Layers, GitMerge, Lightbulb } from 'lucide-react'
+import { useEffect, useId } from 'react'
+import { TrendingUp, Search, Shield, Layers, GitMerge, Lightbulb, Bot } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { BOT_KINDS, BOT_KIND_META } from '../botKindMeta'
 import type { BotKind } from '../types'
-const KIND_ICONS: Record<BotKind, LucideIcon> = {
+type PickerKind = BotKind | 'ai'
+
+const KIND_ICONS: Record<PickerKind, LucideIcon> = {
+  ai: Bot,
   signal: TrendingUp,
   parser: Search,
   hedge:  Shield,
@@ -15,12 +18,23 @@ const KIND_ICONS: Record<BotKind, LucideIcon> = {
 // picker until it's actually selectable.
 const PICKER_KINDS = BOT_KINDS.filter((k) => k !== 'parser')
 
-type Props = {
-  onSelect: (kind: BotKind) => void
-  onClose:  () => void
+const AI_META = {
+  ...BOT_KIND_META.signal,
+  label: 'AI-Bot',
+  tagline: 'Автоматически выбирает монету',
+  desc: 'Анализирует движение и оборот свечи для сделок на виртуальном аккаунте.',
 }
 
-export function BotTypePickerModal({ onSelect, onClose }: Props) {
+type Props = { onClose: () => void } & (
+  { onSelect: (kind: BotKind) => void } | { onSelectAI: () => void }
+)
+
+export function BotTypePickerModal(props: Props) {
+  const { onClose } = props
+  const paper = 'onSelectAI' in props
+  const titleId = useId()
+  const kinds: PickerKind[] = paper ? ['ai'] : PICKER_KINDS
+
   // Закрытие по Escape
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
@@ -35,7 +49,10 @@ export function BotTypePickerModal({ onSelect, onClose }: Props) {
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
       <div
-        className="relative w-full max-w-[980px] rounded-2xl border p-6"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={`relative w-full rounded-2xl border p-6 ${paper ? 'max-w-[440px]' : 'max-w-[980px]'}`}
         style={{
           background:   'linear-gradient(180deg,#10141f 0%,#0c1018 100%)',
           borderColor:  'rgba(255,255,255,0.08)',
@@ -45,16 +62,16 @@ export function BotTypePickerModal({ onSelect, onClose }: Props) {
       >
         {/* заголовок */}
         <div className="mb-5">
-          <div className="text-[18px] font-bold tracking-tight text-slate-50">Выберите тип бота</div>
+          <h2 id={titleId} className="text-[18px] font-bold tracking-tight text-slate-50">Выберите тип бота</h2>
           <div className="mt-1 text-[13px] text-slate-400">
             Тип определяет логику работы. Настройки можно изменить позже.
           </div>
         </div>
 
         {/* карточки */}
-        <div className="grid grid-cols-4 gap-3.5">
-          {PICKER_KINDS.map((kind) => {
-            const m        = BOT_KIND_META[kind]
+        <div className={paper ? 'grid gap-3.5' : 'grid grid-cols-4 gap-3.5'}>
+          {kinds.map((kind) => {
+            const m        = kind === 'ai' ? AI_META : BOT_KIND_META[kind]
             const Icon     = KIND_ICONS[kind]
             const disabled = m.disabled === true
 
@@ -115,7 +132,10 @@ export function BotTypePickerModal({ onSelect, onClose }: Props) {
               <button
                 key={kind}
                 type="button"
-                onClick={() => onSelect(kind)}
+                onClick={() => {
+                  if (kind === 'ai' && paper) props.onSelectAI()
+                  else if (kind !== 'ai' && !paper) props.onSelect(kind)
+                }}
                 className="group relative flex flex-col overflow-hidden rounded-[14px] border text-left transition-all duration-150"
                 style={{ borderColor: m.border, background: 'rgba(255,255,255,0.02)' }}
                 onMouseEnter={(e) => {
@@ -160,7 +180,7 @@ export function BotTypePickerModal({ onSelect, onClose }: Props) {
           })}
         </div>
 
-        {/* подсказка трейдеру */}
+        {!paper && (
         <div
           className="mt-4 flex gap-2.5 rounded-[12px] border px-4 py-3"
           style={{ borderColor: 'rgba(255,255,255,0.07)', background: 'rgba(255,255,255,0.02)' }}
@@ -175,10 +195,13 @@ export function BotTypePickerModal({ onSelect, onClose }: Props) {
           </div>
         </div>
 
+        )}
+
         {/* закрыть */}
         <button
           type="button"
           onClick={onClose}
+          aria-label="Закрыть"
           className="absolute right-4 top-4 flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:bg-white/[.06] hover:text-slate-300 transition-colors"
         >
           <svg width="13" height="13" viewBox="0 0 13 13" fill="none">

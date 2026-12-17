@@ -44,9 +44,14 @@ var (
 )
 
 func serverTimestamp() string {
+	return refreshServerTimestamp(false)
+}
+
+func refreshServerTimestamp(force bool) string {
 	tsMu.Lock()
 	defer tsMu.Unlock()
-	if time.Since(tsUpdated) > 5*time.Minute {
+	if force || time.Since(tsUpdated) > 30*time.Second {
+		started := time.Now()
 		resp, err := proxy.HTTPClient().Get(bybitBase + "/v5/market/time")
 		if err == nil {
 			defer resp.Body.Close()
@@ -54,7 +59,7 @@ func serverTimestamp() string {
 				Time int64 `json:"time"`
 			}
 			if json.NewDecoder(resp.Body).Decode(&r) == nil && r.Time > 0 {
-				tsOffset = r.Time - time.Now().UnixMilli()
+				tsOffset = r.Time - started.Add(time.Since(started)/2).UnixMilli()
 				tsUpdated = time.Now()
 			}
 		}
@@ -86,7 +91,26 @@ func doSignedGET(ctx context.Context, creds Credentials, path, query string) ([]
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		RetCode int `json:"retCode"`
+	}
+	if json.Unmarshal(data, &result) == nil && result.RetCode == 10002 {
+		refreshServerTimestamp(true)
+		for k, v := range authHeaders(creds, query) {
+			req.Header.Set(k, v)
+		}
+		retry, err := proxy.HTTPClientFor(creds.WhitelistedIPs).Do(req.Clone(ctx))
+		if err != nil {
+			return nil, err
+		}
+		defer retry.Body.Close()
+		return io.ReadAll(retry.Body)
+	}
+	return data, nil
 }
 
 func doSignedPOST(ctx context.Context, creds Credentials, path string, body any) ([]byte, error) {
@@ -110,6 +134,15 @@ func doSignedPOST(ctx context.Context, creds Credentials, path string, body any)
 	return io.ReadAll(resp.Body)
 }
 
+type BybitAPIError struct {
+	Code    int
+	Message string
+}
+
+func (e *BybitAPIError) Error() string {
+	return fmt.Sprintf("bybit: retCode=%d: %s", e.Code, e.Message)
+}
+
 func checkRetCode(data []byte) error {
 	var r struct {
 		RetCode int    `json:"retCode"`
@@ -119,7 +152,7 @@ func checkRetCode(data []byte) error {
 		return fmt.Errorf("bybit: parse response: %w", err)
 	}
 	if r.RetCode != 0 {
-		return fmt.Errorf("bybit: retCode=%d: %s", r.RetCode, r.RetMsg)
+		return &BybitAPIError{Code: r.RetCode, Message: r.RetMsg}
 	}
 	return nil
 }
@@ -144,105 +177,110 @@ func IsPermanentAuthError(err error) bool {
 
 /*
 // extractRetCode unmarshals retCode/retMsg without allocating an error.
-func extractRetCode(data []byte) (int, string) {
-	var r struct {
-		RetCode int    `json:"retCode"`
-		RetMsg  string `json:"retMsg"`
+
+	func extractRetCode(data []byte) (int, string) {
+		var r struct {
+			RetCode int    `json:"retCode"`
+			RetMsg  string `json:"retMsg"`
+		}
+		if json.Unmarshal(data, &r) != nil {
+			return -1, ""
+		}
+		return r.RetCode, r.RetMsg
 	}
-	if json.Unmarshal(data, &r) != nil {
-		return -1, ""
-	}
-	return r.RetCode, r.RetMsg
-}
 
 // isAgreementError returns true for retCodes that mean the user must sign
 // a trading agreement before placing orders on this contract.
-func isAgreementError(code int) bool {
-	return code == 110123 || code == 110125 || code == 110126
-}
+
+	func isAgreementError(code int) bool {
+		return code == 110123 || code == 110125 || code == 110126
+	}
 
 // SignAgreement calls POST /v5/user/agreement.
 // If categoryV2 is nil, the request is sent without category fields.
-func SignAgreement(ctx context.Context, creds Credentials, categoryV2 *int) error {
-	body := map[string]any{"agree": true}
-	if categoryV2 != nil {
-		body["categoryV2"] = *categoryV2
+
+	func SignAgreement(ctx context.Context, creds Credentials, categoryV2 *int) error {
+		body := map[string]any{"agree": true}
+		if categoryV2 != nil {
+			body["categoryV2"] = *categoryV2
+		}
+		data, err := doSignedPOST(ctx, creds, "/v5/user/agreement", body)
+		if err != nil {
+			return err
+		}
+		return checkRetCode(data)
 	}
-	data, err := doSignedPOST(ctx, creds, "/v5/user/agreement", body)
-	if err != nil {
-		return err
-	}
-	return checkRetCode(data)
-}
 
 var agreementSignedCache sync.Map // key: apiKey, value: struct{}
 
 // ptrVal returns the dereferenced value or "nil".
-func ptrVal(p *int) any {
-	if p == nil {
-		return "nil"
+
+	func ptrVal(p *int) any {
+		if p == nil {
+			return "nil"
+		}
+		return *p
 	}
-	return *p
-}
 
 // trySignAgreement attempts to sign the trading agreement with a set of
 // likely categoryV2 values. It returns nil as soon as one succeeds.
-func trySignAgreement(ctx context.Context, creds Credentials) error {
-	if _, ok := agreementSignedCache.Load(creds.APIKey); ok {
-		return nil
-	}
 
-	// Known trad-fi mappings (from Bybit SDK docs):
-	//   categoryV2=1 → metals, 2 → crude oil.
-	//   category=2   → metals (legacy), 3 → crude oil (legacy).
-	// For crypto derivatives the correct value is undocumented;
-	// we try a wide range of values.
-	candidates := []struct {
-		v2  *int
-		cat *int
-	}{
-		{v2: nil, cat: nil},        // no category at all
-		{v2: intPtr(0), cat: nil},  // generic / crypto hypothesis
-		{v2: intPtr(1), cat: nil},  // metals
-		{v2: intPtr(2), cat: nil},  // crude oil
-		{v2: intPtr(3), cat: nil},
-		{v2: intPtr(4), cat: nil},
-		{v2: intPtr(5), cat: nil},
-		{v2: nil, cat: intPtr(1)},
-		{v2: nil, cat: intPtr(2)},  // metals (legacy)
-		{v2: nil, cat: intPtr(3)},  // crude oil (legacy)
-		{v2: nil, cat: intPtr(4)},
-		{v2: nil, cat: intPtr(5)},
-	}
-	for _, c := range candidates {
-		body := map[string]any{"agree": true}
-		if c.v2 != nil {
-			body["categoryV2"] = *c.v2
-		}
-		if c.cat != nil {
-			body["category"] = *c.cat
-		}
-		data, err := doSignedPOST(ctx, creds, "/v5/user/agreement", body)
-		if err != nil {
-			log.Printf("bybit: agreement request error (categoryV2=%v category=%v): %v", ptrVal(c.v2), ptrVal(c.cat), err)
-			continue
-		}
-		code, msg := extractRetCode(data)
-		log.Printf("bybit: agreement attempt (categoryV2=%v category=%v) → retCode=%d msg=%s", ptrVal(c.v2), ptrVal(c.cat), code, msg)
-		if code == 0 {
-			log.Printf("bybit: agreement signed (categoryV2=%v category=%v)", ptrVal(c.v2), ptrVal(c.cat))
-			agreementSignedCache.Store(creds.APIKey, struct{}{})
+	func trySignAgreement(ctx context.Context, creds Credentials) error {
+		if _, ok := agreementSignedCache.Load(creds.APIKey); ok {
 			return nil
 		}
-		// retCode=10005 means the API key lacks permission for /v5/user/agreement.
-		// No point trying other category combinations — abort immediately.
-		if code == 10005 {
-			return fmt.Errorf("bybit: API key lacks permission for POST /v5/user/agreement (retCode=10005). " +
-				"Enable 'Account Transfer' or master-key permissions in Bybit API settings.")
+
+		// Known trad-fi mappings (from Bybit SDK docs):
+		//   categoryV2=1 → metals, 2 → crude oil.
+		//   category=2   → metals (legacy), 3 → crude oil (legacy).
+		// For crypto derivatives the correct value is undocumented;
+		// we try a wide range of values.
+		candidates := []struct {
+			v2  *int
+			cat *int
+		}{
+			{v2: nil, cat: nil},        // no category at all
+			{v2: intPtr(0), cat: nil},  // generic / crypto hypothesis
+			{v2: intPtr(1), cat: nil},  // metals
+			{v2: intPtr(2), cat: nil},  // crude oil
+			{v2: intPtr(3), cat: nil},
+			{v2: intPtr(4), cat: nil},
+			{v2: intPtr(5), cat: nil},
+			{v2: nil, cat: intPtr(1)},
+			{v2: nil, cat: intPtr(2)},  // metals (legacy)
+			{v2: nil, cat: intPtr(3)},  // crude oil (legacy)
+			{v2: nil, cat: intPtr(4)},
+			{v2: nil, cat: intPtr(5)},
 		}
+		for _, c := range candidates {
+			body := map[string]any{"agree": true}
+			if c.v2 != nil {
+				body["categoryV2"] = *c.v2
+			}
+			if c.cat != nil {
+				body["category"] = *c.cat
+			}
+			data, err := doSignedPOST(ctx, creds, "/v5/user/agreement", body)
+			if err != nil {
+				log.Printf("bybit: agreement request error (categoryV2=%v category=%v): %v", ptrVal(c.v2), ptrVal(c.cat), err)
+				continue
+			}
+			code, msg := extractRetCode(data)
+			log.Printf("bybit: agreement attempt (categoryV2=%v category=%v) → retCode=%d msg=%s", ptrVal(c.v2), ptrVal(c.cat), code, msg)
+			if code == 0 {
+				log.Printf("bybit: agreement signed (categoryV2=%v category=%v)", ptrVal(c.v2), ptrVal(c.cat))
+				agreementSignedCache.Store(creds.APIKey, struct{}{})
+				return nil
+			}
+			// retCode=10005 means the API key lacks permission for /v5/user/agreement.
+			// No point trying other category combinations — abort immediately.
+			if code == 10005 {
+				return fmt.Errorf("bybit: API key lacks permission for POST /v5/user/agreement (retCode=10005). " +
+					"Enable 'Account Transfer' or master-key permissions in Bybit API settings.")
+			}
+		}
+		return fmt.Errorf("bybit: unable to sign trading agreement (tried %d combinations)", len(candidates))
 	}
-	return fmt.Errorf("bybit: unable to sign trading agreement (tried %d combinations)", len(candidates))
-}
 
 func intPtr(v int) *int { return &v }
 */
@@ -252,17 +290,17 @@ func PlaceOrder(ctx context.Context, creds Credentials, req OrderRequest) (Order
 		return OrderResult{}, err
 	}
 	/*
-	code, _ := extractRetCode(data)
-	if isAgreementError(code) {
-		if signErr := trySignAgreement(ctx, creds); signErr == nil {
-			data, err = doSignedPOST(ctx, creds, "/v5/order/create", req)
-			if err != nil {
-				return OrderResult{}, err
+		code, _ := extractRetCode(data)
+		if isAgreementError(code) {
+			if signErr := trySignAgreement(ctx, creds); signErr == nil {
+				data, err = doSignedPOST(ctx, creds, "/v5/order/create", req)
+				if err != nil {
+					return OrderResult{}, err
+				}
+			} else {
+				log.Printf("bybit: PlaceOrder agreement sign failed: %v", signErr)
 			}
-		} else {
-			log.Printf("bybit: PlaceOrder agreement sign failed: %v", signErr)
 		}
-	}
 	*/
 	if err := checkRetCode(data); err != nil {
 		return OrderResult{}, err
@@ -293,17 +331,17 @@ func PlaceOrderBatch(ctx context.Context, creds Credentials, req BatchPlaceReque
 		return nil, err
 	}
 	/*
-	code, _ := extractRetCode(data)
-	if isAgreementError(code) {
-		if signErr := trySignAgreement(ctx, creds); signErr == nil {
-			data, err = doSignedPOST(ctx, creds, "/v5/order/create-batch", req)
-			if err != nil {
-				return nil, err
+		code, _ := extractRetCode(data)
+		if isAgreementError(code) {
+			if signErr := trySignAgreement(ctx, creds); signErr == nil {
+				data, err = doSignedPOST(ctx, creds, "/v5/order/create-batch", req)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				log.Printf("bybit: PlaceOrderBatch agreement sign failed: %v", signErr)
 			}
-		} else {
-			log.Printf("bybit: PlaceOrderBatch agreement sign failed: %v", signErr)
 		}
-	}
 	*/
 	if err := checkRetCode(data); err != nil {
 		return nil, err
@@ -335,54 +373,54 @@ func PlaceOrderBatch(ctx context.Context, creds Credentials, req BatchPlaceReque
 		}
 	}
 	/*
-	// If any item failed due to a missing trading agreement, sign it and retry once.
-	needsAgreement := false
-	for _, r := range out {
-		if isAgreementError(r.Code) {
-			needsAgreement = true
-			break
+		// If any item failed due to a missing trading agreement, sign it and retry once.
+		needsAgreement := false
+		for _, r := range out {
+			if isAgreementError(r.Code) {
+				needsAgreement = true
+				break
+			}
 		}
-	}
-	if needsAgreement {
-		if signErr := trySignAgreement(ctx, creds); signErr == nil {
-			data, err = doSignedPOST(ctx, creds, "/v5/order/create-batch", req)
-			if err != nil {
-				return nil, err
-			}
-			if err := checkRetCode(data); err != nil {
-				return nil, err
-			}
-			var resp2 struct {
-				Result struct {
-					List []struct {
-						OrderId     string `json:"orderId"`
-						OrderLinkId string `json:"orderLinkId"`
-					} `json:"list"`
-				} `json:"result"`
-				RetExtInfo struct {
-					List []struct {
-						Code int    `json:"code"`
-						Msg  string `json:"msg"`
-					} `json:"list"`
-				} `json:"retExtInfo"`
-			}
-			if err := json.Unmarshal(data, &resp2); err != nil {
-				return nil, err
-			}
-			out2 := make([]BatchPlaceResult, len(resp2.Result.List))
-			for i, item := range resp2.Result.List {
-				out2[i].OrderId = item.OrderId
-				out2[i].OrderLinkId = item.OrderLinkId
-				if i < len(resp2.RetExtInfo.List) {
-					out2[i].Code = resp2.RetExtInfo.List[i].Code
-					out2[i].Msg = resp2.RetExtInfo.List[i].Msg
+		if needsAgreement {
+			if signErr := trySignAgreement(ctx, creds); signErr == nil {
+				data, err = doSignedPOST(ctx, creds, "/v5/order/create-batch", req)
+				if err != nil {
+					return nil, err
 				}
+				if err := checkRetCode(data); err != nil {
+					return nil, err
+				}
+				var resp2 struct {
+					Result struct {
+						List []struct {
+							OrderId     string `json:"orderId"`
+							OrderLinkId string `json:"orderLinkId"`
+						} `json:"list"`
+					} `json:"result"`
+					RetExtInfo struct {
+						List []struct {
+							Code int    `json:"code"`
+							Msg  string `json:"msg"`
+						} `json:"list"`
+					} `json:"retExtInfo"`
+				}
+				if err := json.Unmarshal(data, &resp2); err != nil {
+					return nil, err
+				}
+				out2 := make([]BatchPlaceResult, len(resp2.Result.List))
+				for i, item := range resp2.Result.List {
+					out2[i].OrderId = item.OrderId
+					out2[i].OrderLinkId = item.OrderLinkId
+					if i < len(resp2.RetExtInfo.List) {
+						out2[i].Code = resp2.RetExtInfo.List[i].Code
+						out2[i].Msg = resp2.RetExtInfo.List[i].Msg
+					}
+				}
+				return out2, nil
+			} else {
+				log.Printf("bybit: PlaceOrderBatch per-item agreement sign failed: %v", signErr)
 			}
-			return out2, nil
-		} else {
-			log.Printf("bybit: PlaceOrderBatch per-item agreement sign failed: %v", signErr)
 		}
-	}
 	*/
 	return out, nil
 }
@@ -882,10 +920,10 @@ func FetchRecentClosedPnl(ctx context.Context, creds Credentials, category strin
 			windowEnd = now
 		}
 		rows, err := fetchClosedPnlWindow(ctx, creds, category, windowStart, windowEnd)
+		all = append(all, rows...)
 		if err != nil {
 			return all, err
 		}
-		all = append(all, rows...)
 		windowStart = windowEnd
 	}
 	return all, nil
@@ -903,7 +941,19 @@ func fetchClosedPnlWindow(ctx context.Context, creds Credentials, category strin
 		if cursor != "" {
 			q += "&cursor=" + url.QueryEscape(cursor)
 		}
-		data, err := doSignedGET(ctx, creds, "/v5/position/closed-pnl", q)
+		var data []byte
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			data, err = doSignedGET(ctx, creds, "/v5/position/closed-pnl", q)
+			if err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return all, ctx.Err()
+			case <-time.After(time.Duration(attempt+1) * time.Second):
+			}
+		}
 		if err != nil {
 			return all, err
 		}

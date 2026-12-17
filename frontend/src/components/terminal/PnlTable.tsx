@@ -3,31 +3,34 @@ import { getClosedPnl, type ClosedPnlItem } from '../../api/trader'
 
 interface Props {
   accountId?: string
+  snapshot?: ClosedPnlItem[]
 }
 
 const CATEGORIES = ['linear', 'inverse', 'spot']
 
-export function PnlTable({ accountId }: Props) {
-  const [list, setList] = useState<ClosedPnlItem[]>([])
+export function PnlTable({ accountId, snapshot }: Props) {
+  const [remoteList, setList] = useState<ClosedPnlItem[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [category, setCategory] = useState('linear')
   const [nextCursor, setNextCursor] = useState('')
 
   const load = useCallback(async (cat: string, cur: string) => {
-    if (!accountId) return
+    if (snapshot || !accountId) return
     setLoading(true)
     setError(null)
     try {
       const res = await getClosedPnl({ account_id: accountId, category: cat, cursor: cur })
-      setList(prev => cur ? [...prev, ...res.list] : res.list)
-      setNextCursor(res.nextCursor ?? '')
+      const rows = Array.isArray(res?.list) ? res.list : []
+      setList(prev => cur ? [...prev, ...rows] : rows)
+      setNextCursor(res?.nextCursor ?? '')
     } catch (e: any) {
       setError(e?.response?.data?.error ?? 'Ошибка загрузки')
     } finally {
       setLoading(false)
     }
-  }, [accountId])
+  }, [accountId, snapshot])
+  const list = snapshot?.filter(row => row.category === category) ?? (Array.isArray(remoteList) ? remoteList : [])
 
   useEffect(() => {
     setList([])
@@ -113,7 +116,7 @@ export function PnlTable({ accountId }: Props) {
                       </td>
                       <td className="px-3 py-2 text-right font-mono text-gray-900 dark:text-white">{item.qty}</td>
                       <td className="px-3 py-2 text-right font-mono text-gray-900 dark:text-white">{parseFloat(item.cumEntryValue).toFixed(2)}</td>
-                      <td className="px-3 py-2 text-right font-mono text-gray-900 dark:text-white">{parseFloat(item.avgEntryPrice).toFixed(4)}</td>
+                      <td className="px-3 py-2 text-right font-mono text-gray-900 dark:text-white">{item.avgEntryPrice ? parseFloat(item.avgEntryPrice).toFixed(4) : '—'}</td>
                       <td className="px-3 py-2 text-right font-mono text-gray-900 dark:text-white">{parseFloat(item.avgExitPrice).toFixed(4)}</td>
                       <td className="px-3 py-2 text-right font-mono text-white">−{Math.abs(fee).toFixed(4)}</td>
                       <td className={`px-3 py-2 text-right font-mono font-semibold ${pnl >= 0 ? 'text-green-500' : 'text-red-500'}`}>
