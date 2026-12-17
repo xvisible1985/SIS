@@ -48,6 +48,9 @@ func TestListAdminUsers(t *testing.T) {
 	email := "listusers_admin@example.com"
 	adminID := createAdminTestUser(t, s, email, "pass1234", true)
 	defer s.pool.Exec(context.Background(), "DELETE FROM users WHERE id=$1", adminID)
+	if _, err := s.pool.Exec(context.Background(), `UPDATE users SET username='listusers_name_test' WHERE id=$1`, adminID); err != nil {
+		t.Fatalf("set display username: %v", err)
+	}
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/admin/users", nil)
@@ -61,6 +64,18 @@ func TestListAdminUsers(t *testing.T) {
 	json.NewDecoder(rec.Body).Decode(&users)
 	if len(users) == 0 {
 		t.Error("expected at least one user")
+	}
+	var found bool
+	for _, listed := range users {
+		if listed["id"] == adminID {
+			found = true
+			if listed["name"] != "listusers_name_test" {
+				t.Errorf("name = %v, want saved username", listed["name"])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("admin user %s not found in response", adminID)
 	}
 	// Check structure
 	u := users[0]

@@ -7,7 +7,7 @@ type Props = {
   bots: MyBot[];
   onCreate:     () => void;
   onExport:     () => void;
-  onToggle:     (botId: string, next: 'running' | 'paused') => void;
+  onToggle:     (botId: string, next: 'running' | 'paused') => unknown;
   onEdit:       (botId: string) => void;
   onDelete:     (botId: string) => void;
   onRequestApproval: (botId: string) => void;

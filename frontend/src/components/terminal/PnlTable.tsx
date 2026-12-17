@@ -20,7 +20,10 @@ export function PnlTable({ accountId }: Props) {
     setError(null)
     try {
       const res = await getClosedPnl({ account_id: accountId, category: cat, cursor: cur })
-      setList(prev => cur ? [...prev, ...res.list] : res.list)
+      // Some exchange/category responses may omit the list or return it as null.
+      // Keep the render state an array so switching to the P&L tab cannot crash on .length.
+      const rows = Array.isArray(res?.list) ? res.list : []
+      setList(prev => cur ? [...(Array.isArray(prev) ? prev : []), ...rows] : rows)
       setNextCursor(res.nextCursor ?? '')
     } catch (e: any) {
       setError(e?.response?.data?.error ?? 'Ошибка загрузки')

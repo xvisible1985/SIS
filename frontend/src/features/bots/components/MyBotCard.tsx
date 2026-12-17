@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Play, Pause, Settings, Trash2, TrendingUp, Search, Shield, Layers, GitMerge, Send, Clock } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { MyBot } from '../ui-types';
 import type { BotKind } from '../types';
 import { getBotKindMeta } from '../botKindMeta';
+import { confirmBotStart } from '../confirmBotStart';
 import { StatusPill } from './StatusPill';
 
 const KIND_ICONS: Record<BotKind, LucideIcon> = {
@@ -16,7 +17,7 @@ const KIND_ICONS: Record<BotKind, LucideIcon> = {
 
 type Props = {
   bot: MyBot;
-  onToggle: (next: 'running' | 'paused') => void;
+  onToggle: (next: 'running' | 'paused') => unknown;
   onEdit:  () => void;
   onDelete: () => void;
   onRequestApproval?: () => void;
@@ -26,6 +27,9 @@ type Props = {
 export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval }: Props) {
   const [optimisticRunning, setOptimisticRunning] = useState(bot.status === 'running');
   const running = optimisticRunning;
+  const [changing, setChanging] = useState(false);
+  const [toggleError, setToggleError] = useState(false);
+  useEffect(() => setOptimisticRunning(bot.status === 'running'), [bot.status]);
 
   const km   = getBotKindMeta(bot.botKind)
   const Icon = bot.botKind ? KIND_ICONS[bot.botKind] : KIND_ICONS.signal
@@ -34,10 +38,20 @@ export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval }
     ? Math.round((bot.tradesWin / bot.tradesTotal) * 100)
     : null;
 
-  const flip = () => {
+  const flip = async () => {
+    if (changing) return;
+    if (!running && !confirmBotStart(bot.name, bot.accountLabel ?? 'Аккаунт не выбран', bot.instruments ?? bot.pair)) return;
     const next = running ? 'paused' : 'running';
-    setOptimisticRunning(next === 'running');
-    onToggle(next);
+    setChanging(true);
+    setToggleError(false);
+    try {
+      await onToggle(next);
+      setOptimisticRunning(next === 'running');
+    } catch {
+      setToggleError(true);
+    } finally {
+      setChanging(false);
+    }
   };
 
   return (
@@ -161,11 +175,14 @@ export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval }
           />
         </div>
 
+        {toggleError && <p role="alert" className="mb-2 text-xs text-rose-300">Не удалось изменить статус бота.</p>}
+
         {/* actions */}
         <div className="mt-auto flex gap-1.5">
           <button
             type="button"
             onClick={flip}
+            disabled={changing}
             className={
               'inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold ' +
               (running

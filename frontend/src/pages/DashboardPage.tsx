@@ -3,7 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { getDashboard, getDashboardDeposit, type DepositDay, type DashboardData, type DailyPnL, type EquityPoint, type DashboardPeriod } from '../api/dashboard'
 import { getAccountBalance, getAccountPositions, listAccounts, clearAccountStats } from '../api/accounts'
 import { useSelectedAccount } from '../contexts/AccountContext'
-import type { Position, ExchangeAccount } from '../types'
+import { listStrategies } from '../api/strategies'
+import { PilotPairCard } from '../components/strategies/PilotPairOverview'
+import type { Position, ExchangeAccount, Strategy } from '../types'
 import { T, mono, grotesk, fmt$, fmtPct, Card, NoData, useIsMobile } from '../components/dashboard/shared'
 import { TradeRowHeader, TradeRow } from '../components/dashboard/TradeRow'
 import { groupDepositDays, drawdownOf, returnPct, type Drawdown, type DepositGroup, type DepositSlice } from '../components/dashboard/depositGroups'
@@ -1339,6 +1341,20 @@ export function DashboardPage() {
   const [equityChange, setEquityChange] = useState<{ usd: number; pct: number } | null>(null)
   const [positions, setPositions] = useState<Position[]>([])
   const [accounts, setAccounts] = useState<ExchangeAccount[]>([])
+  const [strategies, setStrategies] = useState<Strategy[]>([])
+
+  useEffect(() => {
+    if (!selectedAccountId) return
+    let cancelled = false
+    const refresh = () => listStrategies().then(list => {
+      if (!cancelled) setStrategies(Array.isArray(list) ? list : [])
+    }).catch(() => {
+      if (!cancelled) setStrategies([])
+    })
+    void refresh()
+    const timer = setInterval(refresh, 15_000)
+    return () => { cancelled = true; clearInterval(timer) }
+  }, [selectedAccountId])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1508,6 +1524,7 @@ export function DashboardPage() {
       )}
 
       <RiskBanner accounts={accounts} />
+      <PilotPairCard accountId={selectedAccountId} strategies={strategies} />
 
       {loading ? (
         <div style={{ textAlign: 'center', padding: '60px 0', color: T.dim }}>

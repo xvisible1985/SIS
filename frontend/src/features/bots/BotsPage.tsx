@@ -11,7 +11,7 @@ type Props = {
   /** Мои боты */
   onCreateBot:    () => void;
   onExportBots:   () => void;
-  onToggleBot:    (botId: string, next: 'running' | 'paused') => void;
+  onToggleBot:    (botId: string, next: 'running' | 'paused') => unknown;
   onEditBot:      (botId: string) => void;
   onDeleteBot:    (botId: string) => void;
   onRequestApproval: (botId: string) => void;

@@ -72,8 +72,9 @@ type MatrixLevel struct {
 	StopCondPct    *float64 `json:"stop_cond_pct,omitempty"`
 	StopReplacePct *float64 `json:"stop_replace_pct,omitempty"`
 	TPPct          *float64 `json:"tp_pct,omitempty"`
-	OrderType      string   `json:"order_type,omitempty"` // "exchange" | "virtual"
-	UseSignal      bool     `json:"use_signal,omitempty"` // gate this level on signal before placing
+	SafeZonePct    *float64 `json:"safe_zone_pct,omitempty"` // optional per-slot re-entry band around its prior fill
+	OrderType      string   `json:"order_type,omitempty"`    // "exchange" | "virtual"
+	UseSignal      bool     `json:"use_signal,omitempty"`    // gate this level on signal before placing
 }
 
 type MatrixEntryLevel struct {
@@ -93,7 +94,7 @@ type MatrixEntryLevel struct {
 // 1 = % from the main position's average entry price) rather than the source ALS's own
 // ROI-based units — a deliberate adaptation, not an oversight.
 type AlsThreshold struct {
-	TriggerType    int     `json:"trigger_type"`    // 0 = from last order, 1 = from avg entry (ТВХ)
+	TriggerType    int     `json:"trigger_type"`     // 0 = from last order, 1 = from avg entry (ТВХ)
 	TriggerPct     float64 `json:"trigger_pct"`      // negative = adverse move, matches act_value convention
 	TargetHedgePct float64 `json:"target_hedge_pct"` // cumulative target hedge volume, % of main's CURRENT live volume
 }

@@ -1,3 +1,5 @@
+import { useExchangeAccounts, exchangeAccountLabel } from '../hooks/useExchangeAccounts'
+import { confirmBotStart } from '../features/bots/confirmBotStart'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams, Link } from 'react-router-dom'
@@ -41,6 +43,7 @@ import type { LucideIcon } from 'lucide-react'
 import type { Bot, BotKind, BotAction } from '../features/bots/types'
 import type { Strategy, ExchangeAccount, ActiveOrder, Position, ChartExecution, StrategyLevel, MatrixRelativePreview, WsMsg } from '../types'
 import { RecentEventsModal } from '../components/terminal/RecentEventsModal'
+import { resolveDirectPair } from '../utils/strategyPairing'
 
 const KIND_ICONS: Record<BotKind, LucideIcon> = {
   signal: TrendingUp,
@@ -495,6 +498,24 @@ function TerminalBotsTab({ onSymbolChange, mine, loading, action, onRefresh }: {
 }) {
   const { selectedAccountId } = useSelectedAccount()
   const signalCounts = useBotSignalCounts(true)
+  const exchangeAccounts = useExchangeAccounts()
+  const [startError, setStartError] = useState<string | null>(null)
+  const starting = useRef(new Set<string>())
+
+  async function startBot(bot: Bot) {
+    if (starting.current.has(bot.id)) return
+    const instruments = bot.symbolWhitelist?.join(', ') || bot.strategyConfig.symbol || 'По настройкам бота'
+    if (!confirmBotStart(bot.name, exchangeAccountLabel(exchangeAccounts, bot.accountId), instruments)) return
+    starting.current.add(bot.id)
+    setStartError(null)
+    try {
+      await action({ type: 'start', botId: bot.id })
+    } catch {
+      setStartError('Не удалось запустить бота.')
+    } finally {
+      starting.current.delete(bot.id)
+    }
+  }
   const [editBotId, setEditBotId] = useState<string | null>(null)
   const [scanBot, setScanBot]     = useState<Bot | null>(null)
   const [hidden, setHidden] = useState<Set<string>>(loadHidden)
@@ -631,6 +652,7 @@ function TerminalBotsTab({ onSymbolChange, mine, loading, action, onRefresh }: {
             </Link>
           </div>
         )}
+        {startError && <p role="alert" className="text-xs text-rose-300">{startError}</p>}
         {visibleBots.map(bot => (
           <BotTerminalCard
             key={bot.id}
@@ -638,7 +660,7 @@ function TerminalBotsTab({ onSymbolChange, mine, loading, action, onRefresh }: {
             sc={signalCounts.get(bot.id)}
             onSymbolChange={onSymbolChange}
             onStop={() => action({ type: 'stop', botId: bot.id })}
-            onStart={() => action({ type: 'start', botId: bot.id })}
+            onStart={() => { void startBot(bot) }}
             onEdit={() => setEditBotId(bot.id)}
             onArchive={() => archive(bot.id)}
             onScan={() => setScanBot(bot)}
@@ -1020,16 +1042,21 @@ function TerminalStrategiesTab({ onSymbolChange, orders, positions, tickerPrices
     for (const s of sorted) {
       if (usedIds.has(s.id)) continue
 
-      // Method 1: direct link via hedged_strategy_id (most reliable — set by backend)
-      if (s.hedged_strategy_id) {
-        const partner = sorted.find(h => !usedIds.has(h.id) && h.id === s.hedged_strategy_id)
-        if (partner) {
-          usedIds.add(s.id)
-          usedIds.add(partner.id)
-          // Determine roles using isHedgeItself: the hedge-bot-controlled strategy is "hedge"
-          const sIsHedge = !!hedgeInfoMap.get(s.id)?.isHedgeItself
-          const [main, hedge] = sIsHedge ? [partner, s] : [s, partner]
-          items.push({ type: 'pair', main, hedge })
+      // Method 1: direct link via hedged_strategy_id (most reliable — set by backend).
+      // The link is stored on the hedge and points to Main, but sorting can put Main
+      // first (especially for paused imported pairs). Resolve in either traversal order.
+      const linkedHedge = s.hedged_strategy_id
+        ? s
+        : sorted.find(h => !usedIds.has(h.id) && h.hedged_strategy_id === s.id)
+      const linkedMain = linkedHedge === s
+        ? sorted.find(h => !usedIds.has(h.id) && h.id === s.hedged_strategy_id)
+        : s
+      if (linkedHedge && linkedMain) {
+        const pair = resolveDirectPair(linkedHedge, linkedMain)
+        if (pair) {
+          usedIds.add(pair.main.id)
+          usedIds.add(pair.hedge.id)
+          items.push({ type: 'pair', ...pair })
           continue
         }
       }
@@ -1477,19 +1504,22 @@ export function TerminalPage() {
   useEffect(() => { setHedgePairTarget(null) }, [symbol])
   const [strategyCycleNums, setStrategyCycleNums] = useState<Record<string, number>>({})
   const [strategyLevels, setStrategyLevels] = useState<StrategyLevel[]>([])
+  const [legacyImportedLevels, setLegacyImportedLevels] = useState(false)
   const [strategySafeZone, setStrategySafeZone] = useState<{ low: number; high: number } | null>(null)
   const [relativePreviewAccum, setRelativePreviewAccum] = useState<MatrixRelativePreview | null>(null)
   const [relativePreviewCounter, setRelativePreviewCounter] = useState<MatrixRelativePreview | null>(null)
 
   useEffect(() => {
     if (!selectedStrategy?.id) {
-      setStrategyLevels([]); setStrategySafeZone(null)
+      setStrategyLevels([]); setLegacyImportedLevels(false); setStrategySafeZone(null)
       setRelativePreviewAccum(null); setRelativePreviewCounter(null)
       return
     }
     const id = selectedStrategy.id
+    setLegacyImportedLevels(false)
     const fetch = () => getStrategyState(id).then(s => {
       setStrategyLevels(s.levels ?? [])
+      setLegacyImportedLevels(Boolean(s.legacy_import_cutover))
       setStrategySafeZone(s.safe_zone ?? null)
       setRelativePreviewAccum(s.relative_preview_accum ?? null)
       setRelativePreviewCounter(s.relative_preview_counter ?? null)
@@ -1750,7 +1780,7 @@ export function TerminalPage() {
 
   const chartNode = (
     <>
-      <Chart candles={candles} candleSymbol={candleSymbol} positions={positions} orders={orders} executions={allExecutions} symbol={symbol} lastPrice={lastPrice} onLoadMore={loadMore} overlaySettings={chartSettings} strategyDir={stratMatchesSymbol ? selectedStrategy?.direction as 'long' | 'short' | null ?? null : null} stratIdShort={stratIdShort} currentCycleNum={currentCycleNum} strategyLevels={stratMatchesSymbol ? strategyLevels : []} relativeSlots={stratMatchesSymbol ? (selectedStrategy?.relative_slots ?? false) : false} relativePreviewAccum={stratMatchesSymbol ? relativePreviewAccum : null} relativePreviewCounter={stratMatchesSymbol ? relativePreviewCounter : null} tickerPrices={tickerPrices} safeZone={stratMatchesSymbol ? strategySafeZone : null} hedgePairTarget={hedgePairTarget} />
+      <Chart candles={candles} candleSymbol={candleSymbol} positions={positions} orders={orders} executions={allExecutions} symbol={symbol} lastPrice={lastPrice} onLoadMore={loadMore} overlaySettings={chartSettings} strategyDir={stratMatchesSymbol ? selectedStrategy?.direction as 'long' | 'short' | null ?? null : null} stratIdShort={stratIdShort} currentCycleNum={currentCycleNum} strategyLevels={stratMatchesSymbol ? strategyLevels : []} legacyImportedLevels={stratMatchesSymbol && selectedStrategy?.strategy_type === 'grid' && legacyImportedLevels} relativeSlots={stratMatchesSymbol ? (selectedStrategy?.relative_slots ?? false) : false} relativePreviewAccum={stratMatchesSymbol ? relativePreviewAccum : null} relativePreviewCounter={stratMatchesSymbol ? relativePreviewCounter : null} tickerPrices={tickerPrices} safeZone={stratMatchesSymbol ? strategySafeZone : null} hedgePairTarget={hedgePairTarget} />
     </>
   )
 
@@ -1908,7 +1938,7 @@ export function TerminalPage() {
             </div>
           </div>
           <div className="flex-1 min-h-0 relative">
-            <Chart candles={candles} candleSymbol={candleSymbol} positions={positions} orders={orders} executions={allExecutions} symbol={symbol} lastPrice={lastPrice} onLoadMore={loadMore} overlaySettings={chartSettings} strategyDir={stratMatchesSymbol ? selectedStrategy?.direction as 'long' | 'short' | null ?? null : null} stratIdShort={stratIdShort} currentCycleNum={currentCycleNum} strategyLevels={stratMatchesSymbol ? strategyLevels : []} relativeSlots={stratMatchesSymbol ? (selectedStrategy?.relative_slots ?? false) : false} relativePreviewAccum={stratMatchesSymbol ? relativePreviewAccum : null} relativePreviewCounter={stratMatchesSymbol ? relativePreviewCounter : null} tickerPrices={tickerPrices} safeZone={stratMatchesSymbol ? strategySafeZone : null} hedgePairTarget={hedgePairTarget} />
+            <Chart candles={candles} candleSymbol={candleSymbol} positions={positions} orders={orders} executions={allExecutions} symbol={symbol} lastPrice={lastPrice} onLoadMore={loadMore} overlaySettings={chartSettings} strategyDir={stratMatchesSymbol ? selectedStrategy?.direction as 'long' | 'short' | null ?? null : null} stratIdShort={stratIdShort} currentCycleNum={currentCycleNum} strategyLevels={stratMatchesSymbol ? strategyLevels : []} legacyImportedLevels={stratMatchesSymbol && selectedStrategy?.strategy_type === 'grid' && legacyImportedLevels} relativeSlots={stratMatchesSymbol ? (selectedStrategy?.relative_slots ?? false) : false} relativePreviewAccum={stratMatchesSymbol ? relativePreviewAccum : null} relativePreviewCounter={stratMatchesSymbol ? relativePreviewCounter : null} tickerPrices={tickerPrices} safeZone={stratMatchesSymbol ? strategySafeZone : null} hedgePairTarget={hedgePairTarget} />
           </div>
         </div>
 

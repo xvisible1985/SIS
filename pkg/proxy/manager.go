@@ -54,6 +54,21 @@ func NewManager(ctx context.Context, db *pgxpool.Pool, encKey string) (*Manager,
 	return m, nil
 }
 
+// NewReadOnlyManager loads the configured proxy endpoints and their last known
+// health state without resetting health rows or starting health-check loops.
+// One-off operational tools use it to make read-only exchange requests without
+// perturbing the live service's proxy-health state.
+func NewReadOnlyManager(ctx context.Context, db *pgxpool.Pool, encKey string) (*Manager, error) {
+	if db == nil {
+		return nil, fmt.Errorf("proxy manager requires a database")
+	}
+	m := &Manager{db: db, encKey: encKey}
+	if err := m.reload(ctx); err != nil {
+		return nil, fmt.Errorf("read-only proxy manager init: %w", err)
+	}
+	return m, nil
+}
+
 // reload fetches active proxies from DB and rebuilds the runtime list.
 func (m *Manager) reload(ctx context.Context) error {
 	rows, err := m.db.Query(ctx,

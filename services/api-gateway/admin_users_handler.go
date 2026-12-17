@@ -81,7 +81,7 @@ func (s *Server) ListAdminUsers(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, email, role, is_curator, is_blocked, email_verified,
+		SELECT id, COALESCE(NULLIF(username, ''), email), email, role, is_curator, is_blocked, email_verified,
 		       referrer_id, novabot_balance, block_reason, created_at
 		FROM users
 		WHERE id <> $1
@@ -100,13 +100,12 @@ func (s *Server) ListAdminUsers(w http.ResponseWriter, r *http.Request) {
 		var u adminUserResp
 		var isBlocked, curator, emailVerified bool
 		if err := rows.Scan(
-			&u.ID, &u.Email, &u.Role, &curator, &isBlocked, &emailVerified,
+			&u.ID, &u.Name, &u.Email, &u.Role, &curator, &isBlocked, &emailVerified,
 			&u.ReferrerID, &u.Balance, &u.BlockReason, &u.Joined,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "scan error")
 			return
 		}
-		u.Name = u.Email
 		u.Curator = curator
 		u.Status = userStatus(isBlocked, emailVerified)
 		u.EmailVerified = emailVerified
