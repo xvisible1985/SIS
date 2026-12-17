@@ -18,3 +18,6 @@ __pycache__/
 venv/
 scripts/watchdog.log
 scripts/watchdog-stats.json
+
+# Node package caches
+node_modules/
