@@ -5,7 +5,6 @@ import type { LucideIcon } from 'lucide-react';
 import type { MyBot } from '../ui-types';
 import type { BotKind } from '../types';
 import { getBotKindMeta } from '../botKindMeta';
-import { confirmBotStart } from '../confirmBotStart';
 import { StatusPill } from './StatusPill';
 
 const KIND_ICONS: Record<BotKind, LucideIcon> = {
@@ -18,7 +17,7 @@ const KIND_ICONS: Record<BotKind, LucideIcon> = {
 
 type Props = {
   bot: MyBot;
-  onToggle: (next: 'running' | 'paused') => unknown;
+  onToggle: (next: 'running' | 'paused') => void;
   onEdit:  () => void;
   onDelete?: () => void;
   kindLabel?: string;
@@ -41,20 +40,10 @@ export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval, 
     ? Math.round((bot.tradesWin / bot.tradesTotal) * 100)
     : null;
 
-  const flip = async () => {
-    if (changing) return;
-    if (!running && !confirmBotStart(bot.name, bot.accountLabel ?? 'Аккаунт не выбран', bot.instruments ?? bot.pair)) return;
+  const flip = () => {
     const next = running ? 'paused' : 'running';
-    setChanging(true);
-    setToggleError(false);
-    try {
-      await onToggle(next);
-      setOptimisticRunning(next === 'running');
-    } catch {
-      setToggleError(true);
-    } finally {
-      setChanging(false);
-    }
+    setOptimisticRunning(next === 'running');
+    onToggle(next);
   };
 
   return (
@@ -178,14 +167,11 @@ export function MyBotCard({ bot, onToggle, onEdit, onDelete, onRequestApproval, 
           />
         </div>
 
-        {toggleError && <p role="alert" className="mb-2 text-xs text-rose-300">Не удалось изменить статус бота.</p>}
-
         {/* actions */}
         <div className="mt-auto flex gap-1.5">
           <button
             type="button"
             onClick={flip}
-            disabled={changing}
             className={
               'inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold ' +
               (running

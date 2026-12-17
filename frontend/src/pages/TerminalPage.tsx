@@ -47,7 +47,6 @@ import type { LucideIcon } from 'lucide-react'
 import type { Bot, BotKind, BotAction } from '../features/bots/types'
 import type { Strategy, ExchangeAccount, ActiveOrder, Position, ChartExecution, StrategyLevel, MatrixRelativePreview, WsMsg } from '../types'
 import { RecentEventsModal } from '../components/terminal/RecentEventsModal'
-import { resolveDirectPair } from '../utils/strategyPairing'
 
 const KIND_ICONS: Record<BotKind, LucideIcon> = {
   signal: TrendingUp,
@@ -645,7 +644,6 @@ function TerminalBotsTab({ onSymbolChange, mine, loading, action, onRefresh, pap
             </Link>
           </div>
         )}
-        {startError && <p role="alert" className="text-xs text-rose-300">{startError}</p>}
         {visibleBots.map(bot => (
           <BotTerminalCard
             key={bot.id}
@@ -1529,7 +1527,6 @@ function TerminalView({ paperId, liveId }: { paperId: string; liveId: string }) 
   useEffect(() => { setHedgePairTarget(null) }, [symbol])
   const [strategyCycleNums, setStrategyCycleNums] = useState<Record<string, number>>({})
   const [strategyLevels, setStrategyLevels] = useState<StrategyLevel[]>([])
-  const [legacyImportedLevels, setLegacyImportedLevels] = useState(false)
   const [strategySafeZone, setStrategySafeZone] = useState<{ low: number; high: number } | null>(null)
   const [relativePreviewAccum, setRelativePreviewAccum] = useState<MatrixRelativePreview | null>(null)
   const [relativePreviewCounter, setRelativePreviewCounter] = useState<MatrixRelativePreview | null>(null)
@@ -1545,7 +1542,6 @@ function TerminalView({ paperId, liveId }: { paperId: string; liveId: string }) 
     const fetch = () => getStrategyState(id).then(s => {
       if (cancelled) return
       setStrategyLevels(s.levels ?? [])
-      setLegacyImportedLevels(Boolean(s.legacy_import_cutover))
       setStrategySafeZone(s.safe_zone ?? null)
       setRelativePreviewAccum(s.relative_preview_accum ?? null)
       setRelativePreviewCounter(s.relative_preview_counter ?? null)

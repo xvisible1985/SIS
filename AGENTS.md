@@ -25,3 +25,4 @@ Use this launcher for SIS Graphify work, including when invoking the graphify sk
 - If a requested feature exists only in a generated bundle or local release directory, recover it into source first; do not silently treat the bundle as the canonical implementation.
 
 Verify relevant links in the source. Graphify can miss runtime links across HTTP, SQL, interfaces and WebSockets. Inspect the working diff for uncommitted changes.
+- The canonical SIS development branch is codex/unified-development. Integrate working-tree changes and reviewed feature-branch changes here before release; do not leave user-requested fixes only in generated bundles, scratch worktrees, or unmerged branches. When retiring a branch, first verify its unique functionality is present on the canonical branch.

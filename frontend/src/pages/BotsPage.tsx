@@ -15,7 +15,7 @@ import type { MyBot, FeaturedBot, BotStrategy, RiskLevel, TradeMode } from '../f
 
 // pairedBot is the Мультибот's hedge leg (see migration 092) — its own trade stats get
 // folded into the one visible card since the hedge row itself is never shown separately.
-function toMyBot(b: Bot, sc: BotSignalCount | undefined, accountLabel: string, pairedBot?: Bot): MyBot {
+function toMyBot(b: Bot, sc: BotSignalCount | undefined, pairedBot?: Bot): MyBot {
   const wl = b.symbolWhitelist ?? [];
   const symbolsTotal = sc
     ? String(sc.totalCount)
@@ -34,8 +34,6 @@ function toMyBot(b: Bot, sc: BotSignalCount | undefined, accountLabel: string, p
         : 'grid') as BotStrategy,
     status:           b.status === 'active' ? 'running' : b.status === 'stopped' ? 'stopped' : 'paused',
     pair:             b.strategyConfig.symbol ?? 'BTC/USDT',
-    accountLabel,
-    instruments:      wl.length ? wl.join(', ') : b.strategyConfig.symbol || 'По настройкам бота',
     exchange:         'bybit',
     capital:          b.strategyConfig.grid_size_usdt ?? 0,
     started:          new Date(b.createdAt),
@@ -102,7 +100,6 @@ export function BotsPage() {
 function RealBotsPage() {
   const { catalog, mine, loading, action, refresh } = useBots();
   const signalCounts = useBotSignalCounts(!loading);
-  const exchangeAccounts = useExchangeAccounts();
 
   const [formMode, setFormMode] = useState<'create' | 'edit' | null>(null);
   const [editBot, setEditBot] = useState<Bot | null>(null);
@@ -203,7 +200,6 @@ function RealBotsPage() {
         myBots={visibleMine.map(b => toMyBot(
           b,
           signalCounts.get(b.id),
-          exchangeAccountLabel(exchangeAccounts, b.accountId),
           b.pairedBotId ? mine.find((p) => p.id === b.pairedBotId) : undefined,
         ))}
         featured={catalog.map(toFeaturedBot)}
