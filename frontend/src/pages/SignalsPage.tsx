@@ -12,6 +12,7 @@ import { INDICATORS }   from '../features/indicators/indicators'
 import { SIGNALS }      from '../features/indicators/signals'
 import type { IndicatorDef, BaseParams, SignalDef } from '../features/indicators/types'
 import { X } from 'lucide-react'
+import { SignalsSectionTabs } from '../components/signals/SignalsSectionTabs'
 import { apiClient } from '../api/client'
 import { comboPreview, createCustomSignal, deleteCustomSignal, listCustomSignals, setCustomSignalPinned } from '../api/customSignals'
 import type { CustomSignal, SignalCardStyle } from '../types'
@@ -481,6 +482,7 @@ export function SignalsPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[#0a0d14] text-slate-200">
+      <SignalsSectionTabs />
 
       {/* Toolbar */}
       <div className="flex h-auto min-h-11 flex-shrink-0 flex-wrap items-center gap-2 border-b border-white/[.06] px-3 py-1.5 md:h-11 md:flex-nowrap md:gap-3 md:py-0 md:px-5">
