@@ -13,6 +13,7 @@ import { SIGNALS }      from '../features/indicators/signals'
 import type { IndicatorDef, BaseParams, SignalDef } from '../features/indicators/types'
 import { X } from 'lucide-react'
 import { SignalsSectionTabs } from '../components/signals/SignalsSectionTabs'
+import { CoinPicker } from '../components/common/CoinPicker'
 import { apiClient } from '../api/client'
 import { comboPreview, createCustomSignal, deleteCustomSignal, listCustomSignals, setCustomSignalPinned } from '../api/customSignals'
 import type { CustomSignal, SignalCardStyle } from '../types'
@@ -35,18 +36,13 @@ function useEnabledContent(userEndpoint: string, adminEndpoint: string) {
   return items
 }
 
-const COINS = [
-  'BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT',
-  'ADAUSDT', 'DOGEUSDT', 'AVAXUSDT', 'DOTUSDT', 'MATICUSDT',
-  'LTCUSDT', 'LINKUSDT', 'TRXUSDT', 'TONUSDT', 'SUIUSDT',
-]
-
 const TIMEFRAMES = [
   { label: '1м', value: '1m' }, { label: '5м', value: '5m' },
   { label: '15м', value: '15m' }, { label: '30м', value: '30m' },
   { label: '1ч', value: '1h' }, { label: '4ч', value: '4h' },
   { label: '1д', value: '1d' },
 ]
+const MARKET_TIMEFRAMES = TIMEFRAMES.filter(tf => tf.value !== '1d')
 
 function normalizeComboInterval(interval: string): string {
   return /^\d+$/.test(interval) || /^[DWM]$/.test(interval) ? interval : toBybitInterval(interval)
@@ -484,17 +480,17 @@ export function SignalsPage() {
     <div className="flex h-full flex-col overflow-hidden bg-[#0a0d14] text-slate-200">
       <SignalsSectionTabs />
 
-      {/* Toolbar */}
+      {/* Market controls, shared visual style with alerts */}
       <div className="flex h-auto min-h-11 flex-shrink-0 flex-wrap items-center gap-2 border-b border-white/[.06] px-3 py-1.5 md:h-11 md:flex-nowrap md:gap-3 md:py-0 md:px-5">
-        <span className="text-sm font-semibold text-slate-100">Сигналы</span>
-        <select value={selectedCoin} onChange={e => setSelectedCoin(e.target.value)}
-          className="rounded border border-white/[.08] bg-white/[.04] px-2 py-0.5 text-xs text-slate-200 focus:outline-none">
-          {COINS.map(c => <option key={c} value={c}>{c}</option>)}
-        </select>
-        <div className="flex max-w-full gap-0.5 overflow-x-auto">
-          {TIMEFRAMES.map(tf => (
-            <button key={tf.value} onClick={() => setSelectedTf(tf.value)}
-              className={`flex-shrink-0 rounded px-2 py-0.5 text-xs transition-colors ${selectedTf === tf.value ? 'bg-[#5b8cff]/30 text-[#b8c8ff]' : 'text-slate-500 hover:text-slate-300'}`}>
+        <CoinPicker value={selectedCoin} onChange={setSelectedCoin} />
+        <div className="flex items-center gap-px rounded-lg border border-white/[.08] bg-black/25 p-px">
+          {MARKET_TIMEFRAMES.map(tf => (
+            <button
+              key={tf.value}
+              type="button"
+              onClick={() => setSelectedTf(tf.value)}
+              className={`rounded-[5px] px-2 py-1 text-[11px] font-semibold transition-colors ${selectedTf === tf.value ? 'bg-[#5b8cff] text-white' : 'text-slate-400 hover:text-white'}`}
+            >
               {tf.label}
             </button>
           ))}
@@ -504,7 +500,6 @@ export function SignalsPage() {
           {connected ? 'Live' : 'Подключение...'}
         </span>
       </div>
-
       {(signalActionError || previewError) && (
         <p role="alert" className="shrink-0 border-b border-rose-400/20 px-4 py-2 text-xs text-rose-300">
           {signalActionError || previewError}

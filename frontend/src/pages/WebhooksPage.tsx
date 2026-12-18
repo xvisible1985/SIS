@@ -334,10 +334,6 @@ export function WebhooksPage() {
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[#0a0d14] text-slate-200">
       <SignalsSectionTabs />
-      <div className="flex h-11 flex-shrink-0 items-center gap-3 border-b border-white/[.06] px-5">
-        <span className="text-sm font-semibold text-slate-100">Оповещения</span>
-      </div>
-
       <div className="flex flex-1 gap-3 overflow-hidden p-3">
         {/* Left column — chart on top, signal catalog below (mirrors TerminalPage) */}
         <div className="flex flex-col gap-3 overflow-hidden" style={{ flex: '0 0 68%', minWidth: 0 }}>
